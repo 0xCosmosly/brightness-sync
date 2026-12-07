@@ -130,7 +130,7 @@ Brightness-Sync/
 │       └── PopoverViewController.swift # Native AppKit menu bar popover UI
 ├── Tests/
 │   └── BrightnessSyncCoreTests/
-│       └── SyncCoordinatorTests.swift  # 12 deterministic unit tests with MockBrightnessBackend & TestClock
+│       └── SyncCoordinatorTests.swift  # 13 deterministic unit tests with MockBrightnessBackend & TestClock
 ├── docs/
 │   └── images/
 │       └── app_icon.png

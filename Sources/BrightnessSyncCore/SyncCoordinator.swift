@@ -22,6 +22,8 @@ public final class SyncCoordinator: ObservableObject {
         var lastKnownBrightness: Float
         var suppressUntil: Date
         var lastReadAt: Date
+        var lastWrittenTarget: Float?
+        var settledAfterWrite: Float?
     }
 
     private struct PendingConnectState {
@@ -37,12 +39,15 @@ public final class SyncCoordinator: ObservableObject {
     private var tracked: [CGDirectDisplayID: TrackedDisplay] = [:]
     private var pendingConnect: [CGDirectDisplayID: PendingConnectState] = [:]
     private var preserveBrightnessUntil: Date = .distantPast
+    private var lastReconcileAt: Date = .distantPast
     private var hasStarted = false
 
     private let changeThreshold: Float = 0.005
-    private let spreadTolerance: Float = 0.01
+    private let spreadTolerance: Float = 0.015
     private let quantizationTolerance: Float = 0.025
-    private let writeCooldown: TimeInterval = 0.55
+    private let settledTolerance: Float = 0.008
+    private let writeCooldown: TimeInterval = 1.0
+    private let reconcileCooldown: TimeInterval = 3.0
     private let connectMaxWait: TimeInterval = 5.2
     private let unplugPreserveWindow: TimeInterval = 0.85
     private let ddcPollInterval: TimeInterval = 3.0
@@ -185,7 +190,7 @@ public final class SyncCoordinator: ObservableObject {
             // Handle displays still initializing after connect/wake.
             if var pending = pendingConnect[display.id] {
                 let target = store.lastBrightness ?? targetBrightness
-                if abs(current - target) <= 0.006 {
+                if abs(current - target) <= settledTolerance {
                     pending.settledHits += 1
                     state.lastKnownBrightness = current
                     if pending.settledHits >= 2 {
@@ -199,7 +204,9 @@ public final class SyncCoordinator: ObservableObject {
                     if syncEnabled && timestamp >= state.suppressUntil {
                         _ = backend.writeBrightness(target, to: display)
                         state.lastKnownBrightness = target
-                        state.suppressUntil = timestamp.addingTimeInterval(0.35)
+                        state.lastWrittenTarget = target
+                        state.settledAfterWrite = nil
+                        state.suppressUntil = timestamp.addingTimeInterval(0.6)
                         latestReadings[display.id] = target
                     }
                 }
@@ -209,10 +216,12 @@ public final class SyncCoordinator: ObservableObject {
 
             // While preserving laptop brightness right after unplugging power/display, snap back any OS dim.
             if inUnplugPreserve && syncEnabled, let preservedTarget = store.lastBrightness {
-                if abs(current - preservedTarget) > 0.006 {
+                if abs(current - preservedTarget) > settledTolerance {
                     _ = backend.writeBrightness(preservedTarget, to: display)
                     state.lastKnownBrightness = preservedTarget
-                    state.suppressUntil = timestamp.addingTimeInterval(0.35)
+                    state.lastWrittenTarget = preservedTarget
+                    state.settledAfterWrite = nil
+                    state.suppressUntil = timestamp.addingTimeInterval(0.45)
                     latestReadings[display.id] = preservedTarget
                 } else {
                     state.lastKnownBrightness = current
@@ -224,6 +233,9 @@ public final class SyncCoordinator: ObservableObject {
             if timestamp < state.suppressUntil {
                 if abs(current - state.lastKnownBrightness) <= quantizationTolerance {
                     state.lastKnownBrightness = current
+                    if state.lastWrittenTarget != nil {
+                        state.settledAfterWrite = current
+                    }
                 }
                 tracked[display.id] = state
                 continue
@@ -231,6 +243,8 @@ public final class SyncCoordinator: ObservableObject {
 
             if abs(current - state.lastKnownBrightness) >= changeThreshold {
                 state.lastKnownBrightness = current
+                state.lastWrittenTarget = nil
+                state.settledAfterWrite = nil
                 tracked[display.id] = state
                 if changedSource == nil {
                     changedSource = (display, current)
@@ -459,7 +473,7 @@ public final class SyncCoordinator: ObservableObject {
                 continue
             }
 
-            if let current = backend.readBrightness(for: display), abs(current - target) <= 0.008 {
+            if let current = backend.readBrightness(for: display), abs(current - target) <= settledTolerance {
                 pending.settledHits += 1
                 if pending.settledHits >= 2 {
                     pendingConnect.removeValue(forKey: display.id)
@@ -480,7 +494,9 @@ public final class SyncCoordinator: ObservableObject {
                     lastReadAt: timestamp
                 )
                 state.lastKnownBrightness = target
-                state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(0.4))
+                state.lastWrittenTarget = target
+                state.settledAfterWrite = nil
+                state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(0.6))
                 tracked[display.id] = state
                 updatedAny = true
             }
@@ -496,6 +512,8 @@ public final class SyncCoordinator: ObservableObject {
         readings: inout [CGDirectDisplayID: Float],
         at timestamp: Date
     ) {
+        guard timestamp.timeIntervalSince(lastReconcileAt) >= reconcileCooldown else { return }
+
         let anySuppressed = currentDisplays.contains { display in
             guard let state = tracked[display.id] else { return false }
             return timestamp < state.suppressUntil
@@ -511,10 +529,21 @@ public final class SyncCoordinator: ObservableObject {
 
         let drifted = currentDisplays.filter { display in
             guard let val = readings[display.id] else { return false }
-            return abs(val - target) >= 0.006
+            guard abs(val - target) >= spreadTolerance else { return false }
+            // Avoid rewriting a display that already settled at its hardware-quantized step for this same target.
+            if let state = tracked[display.id],
+               let written = state.lastWrittenTarget,
+               let settled = state.settledAfterWrite,
+               abs(written - target) < 0.002,
+               abs(val - settled) < 0.004,
+               abs(settled - target) <= quantizationTolerance {
+                return false
+            }
+            return true
         }
         guard !drifted.isEmpty else { return }
 
+        lastReconcileAt = timestamp
         applyTargetToDisplays(drifted, target: target, cooldown: writeCooldown, at: timestamp)
         for display in drifted {
             readings[display.id] = target
@@ -538,6 +567,8 @@ public final class SyncCoordinator: ObservableObject {
             )
             state.descriptor = display
             state.lastKnownBrightness = clamped
+            state.lastWrittenTarget = clamped
+            state.settledAfterWrite = nil
             state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(cooldown))
             tracked[display.id] = state
         }

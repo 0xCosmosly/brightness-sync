@@ -418,10 +418,49 @@ struct SyncCoordinatorTests {
         coordinator.start()
 
         clock.advance(by: 2.0)
-        backend.brightnessValues[1] = 0.744
+        backend.brightnessValues[1] = 0.740
         backend.brightnessValues[4] = 0.756
         coordinator.poll()
 
         #expect(abs((backend.brightnessValues[1] ?? 0) - (backend.brightnessValues[4] ?? 1)) < 0.001)
+    }
+
+    @Test("Quantized hardware step does not cause reconcile flicker loop")
+    func quantizedStepDoesNotFlickerLoop() {
+        let backend = MockBrightnessBackend()
+        backend.quantizeStep = 0.032 // coarser than spreadTolerance (0.015)
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.64, 4: 0.64]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 2.0)
+        backend.writeHistory.removeAll()
+
+        // Built-in set to 0.70; studio quantizes to 0.704 or 0.672 (~0.016 away).
+        backend.brightnessValues[1] = 0.70
+        coordinator.poll()
+        let writesAfterSync = backend.writeHistory.count
+        #expect(writesAfterSync == 1)
+
+        // Advance inside cooldown so studio's quantized value is recorded as settledAfterWrite.
+        clock.advance(by: 0.4)
+        coordinator.poll()
+
+        // Advance well past writeCooldown and reconcileCooldown; no repeated rewrites should occur.
+        clock.advance(by: 4.0)
+        coordinator.poll()
+        clock.advance(by: 4.0)
+        coordinator.poll()
+
+        #expect(backend.writeHistory.count == writesAfterSync)
     }
 }

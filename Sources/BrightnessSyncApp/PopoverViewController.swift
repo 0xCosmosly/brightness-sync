@@ -19,6 +19,8 @@ final class PopoverViewController: NSViewController {
     private let lastSourceLabel = NSTextField(labelWithString: "")
 
     private let displaysStack = NSStackView()
+    private var displayRowPercentLabels: [CGDirectDisplayID: NSTextField] = [:]
+    private var renderedDisplayKeys: [String] = []
     private let singleDisplayHint = NSTextField(labelWithString: "Connect an external display to sync automatically.")
 
     private let syncSwitch = NSSwitch()
@@ -316,6 +318,20 @@ final class PopoverViewController: NSViewController {
     }
 
     private func rebuildDisplayRows() {
+        let currentKeys = coordinator.displays.map { "\($0.id)-\($0.descriptor.name)-\($0.descriptor.isBuiltIn)" }
+
+        if currentKeys == renderedDisplayKeys {
+            for status in coordinator.displays {
+                let level = Int((status.brightness * 100).rounded())
+                displayRowPercentLabels[status.id]?.stringValue = "\(level)%"
+            }
+            singleDisplayHint.isHidden = coordinator.displays.count != 1
+            return
+        }
+
+        renderedDisplayKeys = currentKeys
+        displayRowPercentLabels.removeAll()
+
         for view in displaysStack.arrangedSubviews {
             displaysStack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -334,6 +350,7 @@ final class PopoverViewController: NSViewController {
             pctLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
             pctLabel.textColor = .secondaryLabelColor
             pctLabel.setContentHuggingPriority(.required, for: .horizontal)
+            displayRowPercentLabels[status.id] = pctLabel
 
             let row = NSStackView(views: [icon, nameLabel, NSView(), pctLabel])
             row.orientation = .horizontal
