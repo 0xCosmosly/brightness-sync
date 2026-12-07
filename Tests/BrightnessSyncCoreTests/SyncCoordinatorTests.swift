@@ -1,0 +1,427 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import BrightnessSyncCore
+
+private final class MockBrightnessStore: BrightnessStore {
+    var lastBrightness: Float?
+    var lastSourceName: String?
+    var lastUpdatedAt: Date?
+    var syncEnabled: Bool = true
+}
+
+private final class MockBrightnessBackend: BrightnessBackend {
+    var displays: [DisplayDescriptor] = []
+    var brightnessValues: [CGDirectDisplayID: Float] = [:]
+    var writeFailures: Set<CGDirectDisplayID> = []
+    var writeHistory: [(CGDirectDisplayID, Float)] = []
+    var quantizeStep: Float?
+
+    func controllableDisplays() -> [DisplayDescriptor] {
+        displays
+    }
+
+    func readBrightness(for display: DisplayDescriptor) -> Float? {
+        brightnessValues[display.id]
+    }
+
+    func writeBrightness(_ brightness: Float, to display: DisplayDescriptor) -> Bool {
+        writeHistory.append((display.id, brightness))
+        if writeFailures.contains(display.id) {
+            return false
+        }
+        var applied = clampBrightness(brightness)
+        if let step = quantizeStep, step > 0 {
+            applied = clampBrightness((applied / step).rounded() * step)
+        }
+        brightnessValues[display.id] = applied
+        return true
+    }
+}
+
+private final class TestClock {
+    var current: Date
+    var scheduledBlocks: [(fireAt: Date, block: () -> Void)] = []
+
+    init(start: Date = Date(timeIntervalSince1970: 1_000_000)) {
+        self.current = start
+    }
+
+    func advance(by seconds: TimeInterval) {
+        current = current.addingTimeInterval(seconds)
+        let ready = scheduledBlocks.filter { $0.fireAt <= current }
+        scheduledBlocks.removeAll { $0.fireAt <= current }
+        for item in ready.sorted(by: { $0.fireAt < $1.fireAt }) {
+            item.block()
+        }
+    }
+
+    func schedule(after delay: TimeInterval, block: @escaping () -> Void) {
+        scheduledBlocks.append((current.addingTimeInterval(delay), block))
+    }
+}
+
+@Suite("SyncCoordinator")
+struct SyncCoordinatorTests {
+    private let builtIn = DisplayDescriptor(
+        id: 1,
+        name: "MacBook Pro",
+        isBuiltIn: true,
+        transport: .displayServices,
+        persistentKey: "builtin"
+    )
+    private let studio = DisplayDescriptor(
+        id: 4,
+        name: "Studio Display",
+        isBuiltIn: false,
+        transport: .displayServices,
+        persistentKey: "ext-1552-44602-123"
+    )
+
+    @Test("First launch seeds from built-in display and aligns external display")
+    func firstLaunchAlignsExternalToBuiltIn() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.72, 4: 0.30]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        #expect(abs((store.lastBrightness ?? 0) - 0.72) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.72) < 0.001)
+    }
+
+    @Test("Changing either display syncs the other display")
+    func bidirectionalSyncWhenBothConnected() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.50, 4: 0.50]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        backend.brightnessValues[1] = 0.82
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.82) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.82) < 0.001)
+        #expect(store.lastSourceName == "MacBook Pro")
+
+        clock.advance(by: 1.0)
+        backend.brightnessValues[4] = 0.36
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.36) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.36) < 0.001)
+        #expect(store.lastSourceName == "Studio Display")
+    }
+
+    @Test("Reconnecting external display uses last brightness set on laptop")
+    func reconnectUsesLastLaptopBrightnessDespiteStaleMonitorValue() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.60, 4: 0.60]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        backend.displays = [builtIn]
+        backend.brightnessValues.removeValue(forKey: 4)
+        coordinator.handleTopologyChange()
+
+        clock.advance(by: 1.0)
+        backend.brightnessValues[1] = 0.91
+        coordinator.poll()
+        #expect(abs((store.lastBrightness ?? 0) - 0.91) < 0.001)
+
+        clock.advance(by: 1.0)
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues[4] = 0.25
+        coordinator.handleTopologyChange()
+
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.91) < 0.001)
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.91) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.91) < 0.001)
+    }
+
+    @Test("Opening MacBook lid after changing external display syncs laptop to external")
+    func clamshellOpenSyncsBuiltInToExternalLastBrightness() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.50, 4: 0.50]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        backend.displays = [studio]
+        backend.brightnessValues.removeValue(forKey: 1)
+        coordinator.handleTopologyChange()
+
+        clock.advance(by: 1.0)
+        backend.brightnessValues[4] = 0.22
+        coordinator.poll()
+
+        clock.advance(by: 1.0)
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues[1] = 0.80
+        coordinator.handleTopologyChange()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.22) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.22) < 0.001)
+    }
+
+    @Test("Delayed display readiness is caught by reconnect verification retries")
+    func delayedDisplayInitializationIsCorrectedOnRetry() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn]
+        backend.brightnessValues = [1: 0.78]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues[4] = 0.40
+        backend.writeFailures = [4]
+        coordinator.handleTopologyChange()
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.40) < 0.001)
+
+        backend.writeFailures.remove(4)
+        clock.advance(by: 0.40)
+
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.78) < 0.001)
+    }
+
+    @Test("Hardware quantization does not cause feedback loop")
+    func hardwareQuantizationDoesNotLoop() {
+        let backend = MockBrightnessBackend()
+        backend.quantizeStep = 0.015625
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.50, 4: 0.50]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        backend.writeHistory.removeAll()
+
+        backend.brightnessValues[1] = 0.70
+        coordinator.poll()
+        let writesAfterChange = backend.writeHistory.count
+        #expect(writesAfterChange == 1)
+
+        clock.advance(by: 0.3)
+        coordinator.poll()
+        clock.advance(by: 1.0)
+        coordinator.poll()
+
+        #expect(backend.writeHistory.count == writesAfterChange)
+    }
+
+    @Test("Pausing and resuming sync respects syncEnabled")
+    func pauseAndResumeSync() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.50, 4: 0.50]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        coordinator.syncEnabled = false
+        backend.brightnessValues[1] = 0.90
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.50) < 0.001)
+
+        clock.advance(by: 1.0)
+        coordinator.syncEnabled = true
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.90) < 0.001)
+    }
+
+    @Test("Wake reapplies last brightness across all displays")
+    func wakeReappliesLastBrightness() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.64, 4: 0.64]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 5.0)
+        backend.brightnessValues[4] = 0.35
+        coordinator.handleWake()
+
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.64) < 0.001)
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.64) < 0.001)
+    }
+
+    @Test("Unplugging external display prevents macOS from dimming MacBook")
+    func unplugPreservesLaptopBrightness() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.75, 4: 0.75]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        backend.displays = [builtIn]
+        backend.brightnessValues.removeValue(forKey: 4)
+        backend.brightnessValues[1] = 0.45
+        coordinator.handleTopologyChange()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.75) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.75) < 0.001)
+
+        clock.advance(by: 0.35)
+        backend.brightnessValues[1] = 0.50
+        clock.advance(by: 0.45)
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.75) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.75) < 0.001)
+    }
+
+    @Test("Power source unplug preserves laptop brightness")
+    func powerSourceChangePreservesBrightness() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn]
+        backend.brightnessValues = [1: 0.80]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 2.0)
+        backend.brightnessValues[1] = 0.55
+        coordinator.handlePowerSourceChange()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.80) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.80) < 0.001)
+    }
+
+    @Test("Slow external monitor initialization up to 3.5s still syncs")
+    func slowMonitorInitializationStillSyncs() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn]
+        backend.brightnessValues = [1: 0.88]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 1.0)
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues[4] = 0.30
+        backend.writeFailures = [4]
+        coordinator.handleTopologyChange()
+
+        clock.advance(by: 2.5)
+        backend.writeFailures.remove(4)
+        clock.advance(by: 0.6)
+
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.88) < 0.001)
+    }
+
+    @Test("Gradual drift between displays is reconciled")
+    func gradualDriftIsReconciled() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.75, 4: 0.75]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+
+        clock.advance(by: 2.0)
+        backend.brightnessValues[1] = 0.744
+        backend.brightnessValues[4] = 0.756
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - (backend.brightnessValues[4] ?? 1)) < 0.001)
+    }
+}

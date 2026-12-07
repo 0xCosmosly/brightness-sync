@@ -1,0 +1,576 @@
+import Combine
+import CoreGraphics
+import Foundation
+
+public final class SyncCoordinator: ObservableObject {
+    @Published public private(set) var displays: [DisplayStatus] = []
+    @Published public private(set) var targetBrightness: Float
+    @Published public private(set) var lastSourceName: String?
+    @Published public private(set) var lastUpdatedAt: Date?
+    @Published public var syncEnabled: Bool {
+        didSet {
+            guard syncEnabled != oldValue else { return }
+            store.syncEnabled = syncEnabled
+            if syncEnabled {
+                syncAllToLastBrightness()
+            }
+        }
+    }
+
+    private struct TrackedDisplay {
+        var descriptor: DisplayDescriptor
+        var lastKnownBrightness: Float
+        var suppressUntil: Date
+        var lastReadAt: Date
+    }
+
+    private struct PendingConnectState {
+        var deadline: Date
+        var settledHits: Int
+    }
+
+    private let backend: BrightnessBackend
+    private let store: BrightnessStore
+    private let now: () -> Date
+    private let scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void
+
+    private var tracked: [CGDirectDisplayID: TrackedDisplay] = [:]
+    private var pendingConnect: [CGDirectDisplayID: PendingConnectState] = [:]
+    private var preserveBrightnessUntil: Date = .distantPast
+    private var hasStarted = false
+
+    private let changeThreshold: Float = 0.005
+    private let spreadTolerance: Float = 0.01
+    private let quantizationTolerance: Float = 0.025
+    private let writeCooldown: TimeInterval = 0.55
+    private let connectMaxWait: TimeInterval = 5.2
+    private let unplugPreserveWindow: TimeInterval = 0.85
+    private let ddcPollInterval: TimeInterval = 3.0
+
+    public init(
+        backend: BrightnessBackend,
+        store: BrightnessStore = UserDefaultsBrightnessStore(),
+        now: @escaping () -> Date = Date.init,
+        scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, block in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
+        }
+    ) {
+        self.backend = backend
+        self.store = store
+        self.now = now
+        self.scheduleAfter = scheduleAfter
+        self.targetBrightness = store.lastBrightness ?? 0.5
+        self.lastSourceName = store.lastSourceName
+        self.lastUpdatedAt = store.lastUpdatedAt
+        self.syncEnabled = store.syncEnabled
+    }
+
+    public func start() {
+        let currentDisplays = backend.controllableDisplays()
+        let timestamp = now()
+
+        var readings: [(DisplayDescriptor, Float)] = []
+        for display in currentDisplays {
+            if let value = backend.readBrightness(for: display) {
+                readings.append((display, value))
+            }
+        }
+
+        if let saved = store.lastBrightness {
+            if currentDisplays.count <= 1, let onlyReading = readings.first {
+                // Single display at launch: adopt its current brightness so login doesn't jolt the laptop screen.
+                recordTargetBrightness(onlyReading.1, sourceName: onlyReading.0.name, at: timestamp)
+                tracked[onlyReading.0.id] = TrackedDisplay(
+                    descriptor: onlyReading.0,
+                    lastKnownBrightness: onlyReading.1,
+                    suppressUntil: timestamp,
+                    lastReadAt: timestamp
+                )
+            } else {
+                // Multiple displays already connected at launch: align all to the last saved brightness.
+                targetBrightness = saved
+                for display in currentDisplays {
+                    let initialVal = readings.first(where: { $0.0.id == display.id })?.1 ?? saved
+                    tracked[display.id] = TrackedDisplay(
+                        descriptor: display,
+                        lastKnownBrightness: initialVal,
+                        suppressUntil: timestamp,
+                        lastReadAt: timestamp
+                    )
+                }
+                if syncEnabled {
+                    applyTargetToDisplays(currentDisplays, target: saved, cooldown: writeCooldown, at: timestamp)
+                }
+            }
+        } else if let seed = readings.first(where: { $0.0.isBuiltIn }) ?? readings.first {
+            recordTargetBrightness(seed.1, sourceName: seed.0.name, at: timestamp)
+            for (display, value) in readings {
+                tracked[display.id] = TrackedDisplay(
+                    descriptor: display,
+                    lastKnownBrightness: value,
+                    suppressUntil: timestamp,
+                    lastReadAt: timestamp
+                )
+            }
+            if syncEnabled && currentDisplays.count > 1 {
+                applyTargetToDisplays(currentDisplays, target: seed.1, cooldown: writeCooldown, at: timestamp)
+            }
+        }
+
+        hasStarted = true
+        publishDisplays(from: currentDisplays, readings: Dictionary(uniqueKeysWithValues: readings.map { ($0.0.id, $0.1) }))
+    }
+
+    public func poll() {
+        if !hasStarted {
+            start()
+            return
+        }
+
+        let currentDisplays = backend.controllableDisplays()
+        let currentIDs = Set(currentDisplays.map(\.id))
+        let timestamp = now()
+
+        // Drop disconnected displays and check if an external display was unplugged.
+        var removedExternal = false
+        for existingID in Array(tracked.keys) where !currentIDs.contains(existingID) {
+            if let removed = tracked.removeValue(forKey: existingID), !removed.descriptor.isBuiltIn {
+                removedExternal = true
+            }
+            pendingConnect.removeValue(forKey: existingID)
+        }
+
+        if removedExternal {
+            beginPreserveBrightnessOnUnplug(currentDisplays: currentDisplays, at: timestamp)
+        }
+
+        // Clean up expired pending connect entries.
+        for (id, pending) in pendingConnect where timestamp >= pending.deadline {
+            pendingConnect.removeValue(forKey: id)
+        }
+
+        // First pass: detect newly connected displays before reading user edits on existing displays.
+        let newlyConnected = currentDisplays.filter { tracked[$0.id] == nil }
+        if !newlyConnected.isEmpty {
+            handleNewDisplaysConnected(newlyConnected, allDisplays: currentDisplays, at: timestamp)
+        }
+
+        // Second pass: read existing displays and detect user-initiated brightness changes.
+        var latestReadings: [CGDirectDisplayID: Float] = [:]
+        var changedSource: (DisplayDescriptor, Float)?
+        let inUnplugPreserve = timestamp < preserveBrightnessUntil
+
+        for display in currentDisplays {
+            guard var state = tracked[display.id] else { continue }
+            state.descriptor = display
+
+            let isDDC = display.transport == .ddc
+            let shouldSkipDDCRead = isDDC && timestamp.timeIntervalSince(state.lastReadAt) < ddcPollInterval
+
+            if shouldSkipDDCRead {
+                latestReadings[display.id] = state.lastKnownBrightness
+                tracked[display.id] = state
+                continue
+            }
+
+            guard let current = backend.readBrightness(for: display) else {
+                latestReadings[display.id] = state.lastKnownBrightness
+                tracked[display.id] = state
+                continue
+            }
+
+            state.lastReadAt = timestamp
+            latestReadings[display.id] = current
+
+            // Handle displays still initializing after connect/wake.
+            if var pending = pendingConnect[display.id] {
+                let target = store.lastBrightness ?? targetBrightness
+                if abs(current - target) <= 0.006 {
+                    pending.settledHits += 1
+                    state.lastKnownBrightness = current
+                    if pending.settledHits >= 2 {
+                        pendingConnect.removeValue(forKey: display.id)
+                    } else {
+                        pendingConnect[display.id] = pending
+                    }
+                } else {
+                    pending.settledHits = 0
+                    pendingConnect[display.id] = pending
+                    if syncEnabled && timestamp >= state.suppressUntil {
+                        _ = backend.writeBrightness(target, to: display)
+                        state.lastKnownBrightness = target
+                        state.suppressUntil = timestamp.addingTimeInterval(0.35)
+                        latestReadings[display.id] = target
+                    }
+                }
+                tracked[display.id] = state
+                continue
+            }
+
+            // While preserving laptop brightness right after unplugging power/display, snap back any OS dim.
+            if inUnplugPreserve && syncEnabled, let preservedTarget = store.lastBrightness {
+                if abs(current - preservedTarget) > 0.006 {
+                    _ = backend.writeBrightness(preservedTarget, to: display)
+                    state.lastKnownBrightness = preservedTarget
+                    state.suppressUntil = timestamp.addingTimeInterval(0.35)
+                    latestReadings[display.id] = preservedTarget
+                } else {
+                    state.lastKnownBrightness = current
+                }
+                tracked[display.id] = state
+                continue
+            }
+
+            if timestamp < state.suppressUntil {
+                if abs(current - state.lastKnownBrightness) <= quantizationTolerance {
+                    state.lastKnownBrightness = current
+                }
+                tracked[display.id] = state
+                continue
+            }
+
+            if abs(current - state.lastKnownBrightness) >= changeThreshold {
+                state.lastKnownBrightness = current
+                tracked[display.id] = state
+                if changedSource == nil {
+                    changedSource = (display, current)
+                }
+            } else {
+                tracked[display.id] = state
+            }
+        }
+
+        if let (sourceDisplay, newValue) = changedSource {
+            recordTargetBrightness(newValue, sourceName: sourceDisplay.name, at: timestamp)
+            if syncEnabled {
+                let others = currentDisplays.filter { $0.id != sourceDisplay.id }
+                applyTargetToDisplays(others, target: newValue, cooldown: writeCooldown, at: timestamp)
+                for other in others {
+                    latestReadings[other.id] = newValue
+                }
+            }
+        } else if syncEnabled && currentDisplays.count >= 2 && pendingConnect.isEmpty && !inUnplugPreserve {
+            reconcileDriftIfNeeded(currentDisplays: currentDisplays, readings: &latestReadings, at: timestamp)
+        }
+
+        publishDisplays(from: currentDisplays, readings: latestReadings)
+    }
+
+    public func handleTopologyChange() {
+        poll()
+    }
+
+    public func handlePowerSourceChange() {
+        if !hasStarted {
+            start()
+            return
+        }
+        let currentDisplays = backend.controllableDisplays()
+        let timestamp = now()
+        beginPreserveBrightnessOnUnplug(currentDisplays: currentDisplays, at: timestamp)
+        poll()
+    }
+
+    public func handleWake() {
+        if !hasStarted {
+            start()
+            return
+        }
+        let currentDisplays = backend.controllableDisplays()
+        let timestamp = now()
+        guard syncEnabled, let target = store.lastBrightness else {
+            poll()
+            return
+        }
+
+        for display in currentDisplays where !display.isBuiltIn {
+            pendingConnect[display.id] = PendingConnectState(
+                deadline: timestamp.addingTimeInterval(connectMaxWait),
+                settledHits: 0
+            )
+        }
+
+        applyTargetToDisplays(currentDisplays, target: target, cooldown: writeCooldown, at: timestamp)
+        scheduleReconnectVerification(for: currentDisplays.map(\.id))
+        publishDisplays(from: currentDisplays, readings: Dictionary(uniqueKeysWithValues: currentDisplays.map { ($0.id, target) }))
+    }
+
+    public func setBrightnessManually(_ value: Float) {
+        let clamped = clampBrightness(value)
+        let timestamp = now()
+        let currentDisplays = backend.controllableDisplays()
+
+        preserveBrightnessUntil = .distantPast
+        pendingConnect.removeAll()
+
+        recordTargetBrightness(clamped, sourceName: "Brightness Sync", at: timestamp)
+        applyTargetToDisplays(currentDisplays, target: clamped, cooldown: writeCooldown, at: timestamp)
+        publishDisplays(from: currentDisplays, readings: Dictionary(uniqueKeysWithValues: currentDisplays.map { ($0.id, clamped) }))
+    }
+
+    public func syncAllToLastBrightness() {
+        let currentDisplays = backend.controllableDisplays()
+        let timestamp = now()
+        let target = store.lastBrightness ?? targetBrightness
+        applyTargetToDisplays(currentDisplays, target: target, cooldown: writeCooldown, at: timestamp)
+        publishDisplays(from: currentDisplays, readings: Dictionary(uniqueKeysWithValues: currentDisplays.map { ($0.id, target) }))
+    }
+
+    // MARK: - Internal Helpers
+
+    private func beginPreserveBrightnessOnUnplug(currentDisplays: [DisplayDescriptor], at timestamp: Date) {
+        guard syncEnabled, let target = store.lastBrightness else { return }
+        // Only protect built-in/remaining displays when no external display just connected.
+        preserveBrightnessUntil = max(preserveBrightnessUntil, timestamp.addingTimeInterval(unplugPreserveWindow))
+
+        let builtInOrRemaining = currentDisplays.filter { tracked[$0.id] != nil }
+        for display in builtInOrRemaining {
+            if let current = backend.readBrightness(for: display), abs(current - target) > 0.006 {
+                _ = backend.writeBrightness(target, to: display)
+            }
+            var state = tracked[display.id] ?? TrackedDisplay(
+                descriptor: display,
+                lastKnownBrightness: target,
+                suppressUntil: timestamp,
+                lastReadAt: timestamp
+            )
+            state.lastKnownBrightness = target
+            state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(0.4))
+            tracked[display.id] = state
+        }
+
+        let targetIDs = Set(builtInOrRemaining.map(\.id))
+        for delay in [0.15, 0.4, 0.75] {
+            scheduleAfter(delay) { [weak self] in
+                self?.enforcePreservedBrightness(for: targetIDs)
+            }
+        }
+    }
+
+    private func enforcePreservedBrightness(for targetIDs: Set<CGDirectDisplayID>) {
+        let timestamp = now()
+        guard syncEnabled, timestamp < preserveBrightnessUntil, let target = store.lastBrightness else { return }
+        let currentDisplays = backend.controllableDisplays()
+        var updatedAny = false
+
+        for display in currentDisplays where targetIDs.contains(display.id) {
+            if let current = backend.readBrightness(for: display), abs(current - target) <= 0.006 {
+                continue
+            }
+            if backend.writeBrightness(target, to: display) {
+                var state = tracked[display.id] ?? TrackedDisplay(
+                    descriptor: display,
+                    lastKnownBrightness: target,
+                    suppressUntil: timestamp,
+                    lastReadAt: timestamp
+                )
+                state.lastKnownBrightness = target
+                state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(0.35))
+                tracked[display.id] = state
+                updatedAny = true
+            }
+        }
+
+        if updatedAny {
+            publishDisplaysFromTracked(currentDisplays)
+        }
+    }
+
+    private func handleNewDisplaysConnected(
+        _ newlyConnected: [DisplayDescriptor],
+        allDisplays: [DisplayDescriptor],
+        at timestamp: Date
+    ) {
+        // Cancel unplug-preserve guard if a new display just connected.
+        preserveBrightnessUntil = .distantPast
+
+        let target: Float
+        if let saved = store.lastBrightness {
+            target = saved
+        } else if let existingBuiltIn = allDisplays.first(where: { $0.isBuiltIn && tracked[$0.id] != nil }),
+                  let existingVal = backend.readBrightness(for: existingBuiltIn) {
+            target = existingVal
+            recordTargetBrightness(target, sourceName: existingBuiltIn.name, at: timestamp)
+        } else if let firstNew = newlyConnected.first,
+                  let newVal = backend.readBrightness(for: firstNew) {
+            target = newVal
+            recordTargetBrightness(target, sourceName: firstNew.name, at: timestamp)
+        } else {
+            target = targetBrightness
+        }
+
+        for display in newlyConnected {
+            tracked[display.id] = TrackedDisplay(
+                descriptor: display,
+                lastKnownBrightness: target,
+                suppressUntil: timestamp.addingTimeInterval(writeCooldown),
+                lastReadAt: timestamp
+            )
+            pendingConnect[display.id] = PendingConnectState(
+                deadline: timestamp.addingTimeInterval(connectMaxWait),
+                settledHits: 0
+            )
+        }
+
+        // Briefly protect existing displays from mode-change flicker without blocking user edits.
+        for display in allDisplays where !newlyConnected.contains(where: { $0.id == display.id }) {
+            if var existing = tracked[display.id] {
+                let reconfigEnd = timestamp.addingTimeInterval(0.4)
+                if existing.suppressUntil < reconfigEnd {
+                    existing.suppressUntil = reconfigEnd
+                }
+                tracked[display.id] = existing
+            }
+        }
+
+        guard syncEnabled else { return }
+
+        applyTargetToDisplays(newlyConnected, target: target, cooldown: writeCooldown, at: timestamp)
+        let existingNeedAlign = allDisplays.filter { display in
+            guard !newlyConnected.contains(where: { $0.id == display.id }) else { return false }
+            if let current = backend.readBrightness(for: display) {
+                return abs(current - target) > 0.008
+            }
+            return true
+        }
+        if !existingNeedAlign.isEmpty {
+            applyTargetToDisplays(existingNeedAlign, target: target, cooldown: writeCooldown, at: timestamp)
+        }
+        scheduleReconnectVerification(for: newlyConnected.map(\.id))
+    }
+
+    private func scheduleReconnectVerification(for displayIDs: [CGDirectDisplayID]) {
+        let targetIDs = Set(displayIDs)
+        for delay in [0.35, 0.9, 1.8, 3.0, 4.5] {
+            scheduleAfter(delay) { [weak self] in
+                self?.verifyConnectedDisplays(targetIDs)
+            }
+        }
+    }
+
+    private func verifyConnectedDisplays(_ targetIDs: Set<CGDirectDisplayID>) {
+        guard syncEnabled, let target = store.lastBrightness else { return }
+        let timestamp = now()
+        let currentDisplays = backend.controllableDisplays()
+
+        var updatedAny = false
+        for display in currentDisplays where targetIDs.contains(display.id) {
+            guard var pending = pendingConnect[display.id], timestamp < pending.deadline else {
+                continue
+            }
+
+            if let current = backend.readBrightness(for: display), abs(current - target) <= 0.008 {
+                pending.settledHits += 1
+                if pending.settledHits >= 2 {
+                    pendingConnect.removeValue(forKey: display.id)
+                } else {
+                    pendingConnect[display.id] = pending
+                }
+                continue
+            }
+
+            pending.settledHits = 0
+            pendingConnect[display.id] = pending
+
+            if backend.writeBrightness(target, to: display) {
+                var state = tracked[display.id] ?? TrackedDisplay(
+                    descriptor: display,
+                    lastKnownBrightness: target,
+                    suppressUntil: timestamp,
+                    lastReadAt: timestamp
+                )
+                state.lastKnownBrightness = target
+                state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(0.4))
+                tracked[display.id] = state
+                updatedAny = true
+            }
+        }
+
+        if updatedAny {
+            publishDisplaysFromTracked(currentDisplays)
+        }
+    }
+
+    private func reconcileDriftIfNeeded(
+        currentDisplays: [DisplayDescriptor],
+        readings: inout [CGDirectDisplayID: Float],
+        at timestamp: Date
+    ) {
+        let anySuppressed = currentDisplays.contains { display in
+            guard let state = tracked[display.id] else { return false }
+            return timestamp < state.suppressUntil
+        }
+        guard !anySuppressed else { return }
+
+        let values = currentDisplays.compactMap { readings[$0.id] }
+        guard let minVal = values.min(), let maxVal = values.max() else { return }
+        let target = store.lastBrightness ?? targetBrightness
+        let maxDeviation = values.map { abs($0 - target) }.max() ?? 0
+
+        guard (maxVal - minVal) >= spreadTolerance || maxDeviation >= spreadTolerance else { return }
+
+        let drifted = currentDisplays.filter { display in
+            guard let val = readings[display.id] else { return false }
+            return abs(val - target) >= 0.006
+        }
+        guard !drifted.isEmpty else { return }
+
+        applyTargetToDisplays(drifted, target: target, cooldown: writeCooldown, at: timestamp)
+        for display in drifted {
+            readings[display.id] = target
+        }
+    }
+
+    private func applyTargetToDisplays(
+        _ targets: [DisplayDescriptor],
+        target: Float,
+        cooldown: TimeInterval,
+        at timestamp: Date
+    ) {
+        let clamped = clampBrightness(target)
+        for display in targets {
+            _ = backend.writeBrightness(clamped, to: display)
+            var state = tracked[display.id] ?? TrackedDisplay(
+                descriptor: display,
+                lastKnownBrightness: clamped,
+                suppressUntil: timestamp,
+                lastReadAt: timestamp
+            )
+            state.descriptor = display
+            state.lastKnownBrightness = clamped
+            state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(cooldown))
+            tracked[display.id] = state
+        }
+    }
+
+    private func recordTargetBrightness(_ value: Float, sourceName: String?, at timestamp: Date) {
+        let clamped = clampBrightness(value)
+        store.lastBrightness = clamped
+        store.lastSourceName = sourceName
+        store.lastUpdatedAt = timestamp
+
+        targetBrightness = clamped
+        lastSourceName = sourceName
+        lastUpdatedAt = timestamp
+    }
+
+    private func publishDisplays(from currentDisplays: [DisplayDescriptor], readings: [CGDirectDisplayID: Float]) {
+        let next = currentDisplays.map { display in
+            let level = readings[display.id] ?? tracked[display.id]?.lastKnownBrightness ?? targetBrightness
+            return DisplayStatus(descriptor: display, brightness: clampBrightness(level))
+        }
+        if next != displays {
+            displays = next
+        }
+    }
+
+    private func publishDisplaysFromTracked(_ currentDisplays: [DisplayDescriptor]) {
+        let next = currentDisplays.map { display in
+            let level = tracked[display.id]?.lastKnownBrightness ?? targetBrightness
+            return DisplayStatus(descriptor: display, brightness: clampBrightness(level))
+        }
+        if next != displays {
+            displays = next
+        }
+    }
+}

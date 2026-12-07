@@ -1,0 +1,256 @@
+import AppKit
+import BrightnessSyncCore
+import Combine
+import CoreGraphics
+import IOKit.ps
+
+private func displayReconfigurationCallback(
+    displayID: CGDirectDisplayID,
+    flags: CGDisplayChangeSummaryFlags,
+    userInfo: UnsafeMutableRawPointer?
+) {
+    guard !flags.contains(.beginConfigurationFlag), let userInfo else { return }
+    let delegate = Unmanaged<AppDelegate>.fromOpaque(userInfo).takeUnretainedValue()
+    DispatchQueue.main.async {
+        delegate.handleDisplayTopologyChanged()
+    }
+}
+
+private func powerSourceChangedCallback(_ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
+    DispatchQueue.main.async {
+        delegate.handlePowerSourceChanged()
+    }
+}
+
+@main
+struct BrightnessSyncMain {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let initialLoginItemConfiguredKey = "BrightnessSync.didConfigureInitialLoginItem"
+
+    private var statusItem: NSStatusItem?
+    private var popover: NSPopover?
+    private var pollTimer: Timer?
+    private var cancellables: Set<AnyCancellable> = []
+    private var topologyDebounceWorkItem: DispatchWorkItem?
+    private var isRegisteredForDisplayEvents = false
+    private var powerSourceRunLoopSource: CFRunLoopSource?
+
+    private let backend = MacOSBrightnessBackend()
+    private lazy var coordinator = SyncCoordinator(backend: backend)
+    private let loginItemManager = LoginItemManager()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if terminateIfDuplicateInstance() {
+            return
+        }
+
+        configureInitialLoginItemIfNeeded()
+        setupStatusItem()
+        setupPopover()
+        observeCoordinator()
+        observeSystemEvents()
+
+        coordinator.start()
+        updateStatusIcon(syncEnabled: coordinator.syncEnabled)
+
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            self?.coordinator.poll()
+        }
+        if let pollTimer {
+            RunLoop.main.add(pollTimer, forMode: .common)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        topologyDebounceWorkItem?.cancel()
+        if isRegisteredForDisplayEvents {
+            let userInfo = Unmanaged.passUnretained(self).toOpaque()
+            CGDisplayRemoveReconfigurationCallback(displayReconfigurationCallback, userInfo)
+            isRegisteredForDisplayEvents = false
+        }
+        if let powerSourceRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSourceRunLoopSource, .defaultMode)
+            self.powerSourceRunLoopSource = nil
+        }
+    }
+
+    func handleDisplayTopologyChanged() {
+        topologyDebounceWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.coordinator.handleTopologyChange()
+        }
+        topologyDebounceWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
+    }
+
+    func handlePowerSourceChanged() {
+        coordinator.handlePowerSourceChange()
+    }
+
+    // MARK: - Setup
+
+    private func terminateIfDuplicateInstance() -> Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != currentPID }
+        if !others.isEmpty {
+            NSApp.terminate(nil)
+            return true
+        }
+        return false
+    }
+
+    private func configureInitialLoginItemIfNeeded() {
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { return }
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.initialLoginItemConfiguredKey) else { return }
+        defaults.set(true, forKey: Self.initialLoginItemConfiguredKey)
+        loginItemManager.setEnabled(true)
+    }
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(togglePopover(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.toolTip = "Brightness Sync"
+            button.imagePosition = .imageOnly
+        }
+        statusItem = item
+    }
+
+    private func setupPopover() {
+        let vc = PopoverViewController(
+            coordinator: coordinator,
+            loginItemManager: loginItemManager,
+            onQuit: { NSApp.terminate(nil) }
+        )
+
+        let pop = NSPopover()
+        pop.contentViewController = vc
+        pop.behavior = .transient
+        pop.animates = true
+        popover = pop
+    }
+
+    private func observeCoordinator() {
+        coordinator.$syncEnabled
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                self?.updateStatusIcon(syncEnabled: enabled)
+            }
+            .store(in: &cancellables)
+    }
+
+    private func observeSystemEvents() {
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        if CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, userInfo) == .success {
+            isRegisteredForDisplayEvents = true
+        }
+
+        if let source = IOPSNotificationCreateRunLoopSource(powerSourceChangedCallback, userInfo)?.takeRetainedValue() {
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            powerSourceRunLoopSource = source
+        }
+
+        let workspaceNC = NSWorkspace.shared.notificationCenter
+        workspaceNC.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.coordinator.handleWake()
+        }
+
+        workspaceNC.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.coordinator.handleWake()
+        }
+    }
+
+    private func updateStatusIcon(syncEnabled: Bool) {
+        guard let button = statusItem?.button else { return }
+        button.image = makeMenuBarIcon(syncEnabled: syncEnabled)
+        button.contentTintColor = nil
+        button.appearsDisabled = !syncEnabled
+    }
+
+    private func makeMenuBarIcon(syncEnabled: Bool) -> NSImage {
+        let canvasSize = NSSize(width: 21, height: 18)
+        let image = NSImage(size: canvasSize, flipped: false) { rect in
+            let flashlightName = syncEnabled ? "flashlight.on.fill" : "flashlight.off.fill"
+            let flashlightConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
+
+            if let flashlight = NSImage(systemSymbolName: flashlightName, accessibilityDescription: "Brightness Sync")?
+                .withSymbolConfiguration(flashlightConfig) {
+                let drawSize = flashlight.size
+                let flashlightRect = NSRect(
+                    x: 1.5,
+                    y: (rect.height - drawSize.height) / 2,
+                    width: drawSize.width,
+                    height: drawSize.height
+                )
+                flashlight.draw(in: flashlightRect)
+            }
+
+            let syncConfig = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .bold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
+
+            if let syncBadge = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
+                .withSymbolConfiguration(syncConfig) {
+                let badgeSize = syncBadge.size
+                let badgeRect = NSRect(
+                    x: rect.width - badgeSize.width - 0.5,
+                    y: 2.0,
+                    width: badgeSize.width,
+                    height: badgeSize.height
+                )
+
+                // Clear a small margin behind the sync badge so both symbols stay legible.
+                NSGraphicsContext.current?.cgContext.saveGState()
+                NSGraphicsContext.current?.cgContext.setBlendMode(.clear)
+                let cutout = badgeRect.insetBy(dx: -1.2, dy: -1.2)
+                NSBezierPath(ovalIn: cutout).fill()
+                NSGraphicsContext.current?.cgContext.restoreGState()
+
+                syncBadge.draw(in: badgeRect)
+            }
+
+            return true
+        }
+
+        image.isTemplate = true
+        return image
+    }
+
+    @objc private func togglePopover(_ sender: Any?) {
+        guard let popover, let button = statusItem?.button else { return }
+        if popover.isShown {
+            popover.performClose(sender)
+        } else {
+            loginItemManager.refresh()
+            coordinator.poll()
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+    }
+}
