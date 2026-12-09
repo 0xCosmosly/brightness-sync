@@ -372,6 +372,53 @@ struct SyncCoordinatorTests {
         #expect(abs((store.lastBrightness ?? 0) - 0.80) < 0.001)
     }
 
+    @Test("Dim recorded just before unplug is rolled back to pre-unplug brightness")
+    func dimBeforeUnplugDetectionIsRolledBack() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.875, 4: 0.875]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+        clock.advance(by: 5.0)
+        coordinator.poll()
+
+        // macOS starts dimming the laptop a moment before the display disappears from the list.
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.4375
+        coordinator.poll()
+        #expect(abs((store.lastBrightness ?? 0) - 0.4375) < 0.001)
+
+        clock.advance(by: 0.3)
+        backend.displays = [builtIn]
+        backend.brightnessValues.removeValue(forKey: 4)
+        coordinator.handleTopologyChange()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.875) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.875) < 0.001)
+
+        // A late dim a few seconds after unplug is still reverted.
+        clock.advance(by: 3.0)
+        backend.brightnessValues[1] = 0.5625
+        coordinator.poll()
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.875) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.875) < 0.001)
+
+        // After the hold window, a user change is adopted normally.
+        clock.advance(by: 3.0)
+        coordinator.poll()
+        backend.brightnessValues[1] = 0.70
+        coordinator.poll()
+        #expect(abs((store.lastBrightness ?? 0) - 0.70) < 0.001)
+    }
+
     @Test("Slow external monitor initialization up to 3.5s still syncs")
     func slowMonitorInitializationStillSyncs() {
         let backend = MockBrightnessBackend()

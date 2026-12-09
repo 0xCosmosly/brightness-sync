@@ -92,7 +92,7 @@ On first launch from `/Applications`, Brightness Sync registers itself in **Syst
 | **Both displays connected, user adjusts monitor** | Updates `lastBrightness`, syncs MacBook built-in display to match. |
 | **Undock → adjust laptop → reconnect monitor** | Retains laptop's latest brightness and applies it to the external display across `[0.35s, 0.9s, 1.8s, 3.0s, 4.5s]` verification checks. |
 | **Clamshell mode → adjust monitor → open lid** | Applies the monitor's last-set brightness to the MacBook display as soon as the lid opens. |
-| **Unplug monitor / switch to battery** | Preserves `lastBrightness` on the MacBook across the `0.85s` unplug/power-source window so macOS does not dim the screen. |
+| **Unplug monitor / switch to battery** | Restores the brightness from just before the unplug (rolling back any dim recorded in the preceding `2s`) and holds it on the MacBook for `5s`, undoing any dim from macOS or other brightness apps. Raising brightness during the hold is respected. |
 | **Auto-Brightness drift** | Reconciles displays whenever their slider spread reaches `>= 0.01`. |
 
 ### Display Control Backends

@@ -31,6 +31,12 @@ public final class SyncCoordinator: ObservableObject {
         var settledHits: Int
     }
 
+    private struct TargetRecord {
+        var timestamp: Date
+        var value: Float
+        var sourceName: String?
+    }
+
     private let backend: BrightnessBackend
     private let store: BrightnessStore
     private let now: () -> Date
@@ -40,6 +46,9 @@ public final class SyncCoordinator: ObservableObject {
     private var pendingConnect: [CGDirectDisplayID: PendingConnectState] = [:]
     private var preserveBrightnessUntil: Date = .distantPast
     private var lastReconcileAt: Date = .distantPast
+    /// Recent target brightness changes, used to roll back any dim macOS (or another app)
+    /// applied in the moments before an unplug was detected.
+    private var targetHistory: [TargetRecord] = []
     private var hasStarted = false
 
     private let changeThreshold: Float = 0.005
@@ -49,7 +58,10 @@ public final class SyncCoordinator: ObservableObject {
     private let writeCooldown: TimeInterval = 1.0
     private let reconcileCooldown: TimeInterval = 3.0
     private let connectMaxWait: TimeInterval = 5.2
-    private let unplugPreserveWindow: TimeInterval = 0.85
+    private let unplugPreserveWindow: TimeInterval = 5.0
+    private let unplugRollbackWindow: TimeInterval = 2.0
+    private let unplugEnforceDelays: [TimeInterval] = [0.15, 0.4, 0.75, 1.2, 2.0, 3.0, 4.0, 4.9]
+    private let targetHistoryRetention: TimeInterval = 30.0
     private let ddcPollInterval: TimeInterval = 3.0
 
     public init(
@@ -68,6 +80,9 @@ public final class SyncCoordinator: ObservableObject {
         self.lastSourceName = store.lastSourceName
         self.lastUpdatedAt = store.lastUpdatedAt
         self.syncEnabled = store.syncEnabled
+        if let saved = store.lastBrightness {
+            targetHistory = [TargetRecord(timestamp: .distantPast, value: saved, sourceName: store.lastSourceName)]
+        }
     }
 
     public func start() {
@@ -214,20 +229,27 @@ public final class SyncCoordinator: ObservableObject {
                 continue
             }
 
-            // While preserving laptop brightness right after unplugging power/display, snap back any OS dim.
-            if inUnplugPreserve && syncEnabled, let preservedTarget = store.lastBrightness {
-                if abs(current - preservedTarget) > settledTolerance {
+            // While preserving laptop brightness right after unplugging power/display, snap back any dim.
+            // Raising brightness is treated as the user's choice: it ends the hold and syncs normally.
+            if inUnplugPreserve && syncEnabled && timestamp < preserveBrightnessUntil,
+               let preservedTarget = store.lastBrightness {
+                if current < preservedTarget - settledTolerance {
                     _ = backend.writeBrightness(preservedTarget, to: display)
                     state.lastKnownBrightness = preservedTarget
                     state.lastWrittenTarget = preservedTarget
                     state.settledAfterWrite = nil
                     state.suppressUntil = timestamp.addingTimeInterval(0.45)
                     latestReadings[display.id] = preservedTarget
+                    tracked[display.id] = state
+                    continue
+                } else if current > preservedTarget + settledTolerance {
+                    preserveBrightnessUntil = .distantPast
+                    state.suppressUntil = timestamp
                 } else {
                     state.lastKnownBrightness = current
+                    tracked[display.id] = state
+                    continue
                 }
-                tracked[display.id] = state
-                continue
             }
 
             if timestamp < state.suppressUntil {
@@ -333,8 +355,18 @@ public final class SyncCoordinator: ObservableObject {
     // MARK: - Internal Helpers
 
     private func beginPreserveBrightnessOnUnplug(currentDisplays: [DisplayDescriptor], at timestamp: Date) {
-        guard syncEnabled, let target = store.lastBrightness else { return }
-        // Only protect built-in/remaining displays when no external display just connected.
+        guard syncEnabled, store.lastBrightness != nil else { return }
+
+        // macOS (auto-brightness, or another brightness app) can start dimming the laptop
+        // before the unplug is visible to us, and that dim gets recorded as if the user set it.
+        // Restore the brightness that was in effect just before the unplug instead.
+        if let before = targetBefore(timestamp.addingTimeInterval(-unplugRollbackWindow)),
+           let current = store.lastBrightness,
+           abs(before.value - current) > 0.001 {
+            recordTargetBrightness(before.value, sourceName: before.sourceName, at: timestamp)
+        }
+        guard let target = store.lastBrightness else { return }
+
         preserveBrightnessUntil = max(preserveBrightnessUntil, timestamp.addingTimeInterval(unplugPreserveWindow))
 
         let builtInOrRemaining = currentDisplays.filter { tracked[$0.id] != nil }
@@ -354,11 +386,16 @@ public final class SyncCoordinator: ObservableObject {
         }
 
         let targetIDs = Set(builtInOrRemaining.map(\.id))
-        for delay in [0.15, 0.4, 0.75] {
+        for delay in unplugEnforceDelays {
             scheduleAfter(delay) { [weak self] in
                 self?.enforcePreservedBrightness(for: targetIDs)
             }
         }
+    }
+
+    /// The most recent target brightness recorded at or before `cutoff`.
+    private func targetBefore(_ cutoff: Date) -> TargetRecord? {
+        targetHistory.last(where: { $0.timestamp <= cutoff })
     }
 
     private func enforcePreservedBrightness(for targetIDs: Set<CGDirectDisplayID>) {
@@ -368,7 +405,8 @@ public final class SyncCoordinator: ObservableObject {
         var updatedAny = false
 
         for display in currentDisplays where targetIDs.contains(display.id) {
-            if let current = backend.readBrightness(for: display), abs(current - target) <= 0.006 {
+            // Only undo dims; a higher reading is a user raise that poll() will adopt.
+            if let current = backend.readBrightness(for: display), current >= target - 0.006 {
                 continue
             }
             if backend.writeBrightness(target, to: display) {
@@ -579,6 +617,13 @@ public final class SyncCoordinator: ObservableObject {
         store.lastBrightness = clamped
         store.lastSourceName = sourceName
         store.lastUpdatedAt = timestamp
+
+        targetHistory.append(TargetRecord(timestamp: timestamp, value: clamped, sourceName: sourceName))
+        // Keep recent entries plus the newest one older than the retention window as a baseline.
+        let retentionCutoff = timestamp.addingTimeInterval(-targetHistoryRetention)
+        if let baselineIndex = targetHistory.lastIndex(where: { $0.timestamp < retentionCutoff }), baselineIndex > 0 {
+            targetHistory.removeFirst(baselineIndex)
+        }
 
         targetBrightness = clamped
         lastSourceName = sourceName

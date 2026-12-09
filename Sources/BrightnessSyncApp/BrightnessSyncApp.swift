@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var topologyDebounceWorkItem: DispatchWorkItem?
     private var isRegisteredForDisplayEvents = false
     private var powerSourceRunLoopSource: CFRunLoopSource?
+    private var lastPowerSourceType: String?
 
     private let backend = MacOSBrightnessBackend()
     private lazy var coordinator = SyncCoordinator(backend: backend)
@@ -97,7 +98,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func handlePowerSourceChanged() {
+        // IOKit posts this for any battery info update; only react to AC <-> battery transitions.
+        let source = Self.currentPowerSourceType()
+        defer { lastPowerSourceType = source }
+        guard let previous = lastPowerSourceType, previous != source else { return }
         coordinator.handlePowerSourceChange()
+    }
+
+    private static func currentPowerSourceType() -> String? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return nil }
+        return IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?
     }
 
     // MARK: - Setup
@@ -163,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isRegisteredForDisplayEvents = true
         }
 
+        lastPowerSourceType = Self.currentPowerSourceType()
         if let source = IOPSNotificationCreateRunLoopSource(powerSourceChangedCallback, userInfo)?.takeRetainedValue() {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
             powerSourceRunLoopSource = source
