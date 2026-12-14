@@ -108,15 +108,19 @@ What `scripts/build_app.sh` does:
 
 On first launch from `/Applications`, Monitor Control Sync registers itself in **System Settings → General → Login Items** so it starts automatically on login.
 
-### First-run setup checklist
+### First-run setup
 
-On first launch, Monitor Control Sync opens a short **setup checklist**. It reopens by itself whenever something it depends on goes missing (for example Accessibility access after an update, or MonitorControl's own sync being turned back on), and you can open it any time from **Setup…** in the menu:
+On first launch, Monitor Control Sync opens a four-step **setup wizard**, styled like Harness Sync's onboarding. It reopens by itself, on the step that needs attention, whenever something it depends on goes missing (for example Accessibility access after an update, or MonitorControl's own sync being turned back on). You can open it any time from **Setup…** in the menu.
 
-1. **Fill laptop windows when a monitor connects?** Your choice; off by default.
-2. **Allow Accessibility access** (only if window filling is on). Clears any stale permission entry and asks again.
-3. **Turn off MonitorControl's "Sync brightness"** (if MonitorControl is installed). One click; MonitorControl is restarted to apply it.
-4. **Turn off MonitorControl's combined dimming** (recommended). Stops MonitorControl rewriting the monitor's colors on connect, a source of flicker; the darkest level becomes the monitor's own minimum.
-5. **Open at login.**
+<p align="center">
+  <img src="docs/images/setup_welcome.png" width="420" alt="Monitor Control Sync setup: welcome step" />
+  <img src="docs/images/setup_monitorcontrol.png" width="420" alt="Monitor Control Sync setup: MonitorControl companion settings" />
+</p>
+
+1. **Welcome**: what the app does.
+2. **Fill laptop windows on connect?** Your choice, off by default. If you turn it on, the step asks for **Accessibility access**, clearing any stale permission entry first.
+3. **Works alongside MonitorControl** (if installed): one-click **Turn Off** for its "Sync brightness" (required) and combined dimming (recommended; stops it rewriting the monitor's colors on connect). MonitorControl restarts briefly to apply a change.
+4. **You're all set**: Start at Login and Smooth True Tone on Connect.
 
 > [!TIP]
 > Using MonitorControl too? [Turn off its brightness sync](#️-turn-off-monitorcontrols-sync-brightness-option) after installing.
@@ -146,13 +150,14 @@ On first launch, Monitor Control Sync opens a short **setup checklist**. It reop
 
 ## 🖥️ Menu Bar Controls
 
-Click the **flashlight + sync** icon in the menu bar to open the popover:
+Click the **flashlight + sync** icon in the menu bar to open the popover. It uses the same Paper design system as Harness Sync (white cards, blue accent, green status pills); the designs live in the Paper file *Monitor Control Sync Design*.
 - **Synced Brightness Slider**: Drag to adjust both displays simultaneously (`0%–100%`) and update `lastBrightness`.
 - **Displays List**: Shows each online controllable display and its live brightness percentage.
 - **Auto-Sync Brightness**: Pause or resume automatic syncing without quitting the app.
 - **Open at Login**: Enable or disable launch at login via `SMAppService.mainApp`.
-- **Fill Laptop Windows on Connect**: Off until you turn it on (the setup checklist asks). About `1.5s` after a monitor connects (and again at `3.5s`), resizes laptop-screen windows to the laptop's usable area: every Brave window, the focused window of the frontmost app, and any window already spanning the full width. Minimized, native full-screen, and dialog windows are left alone. Shows an **Allow Accessibility access…** link until permission is granted.
-- **Setup… / Sync Now / Quit**: Reopen the setup checklist, force an immediate alignment, or exit the app.
+- **Fill Laptop Windows on Connect**: Off until you turn it on (the setup wizard asks). About `1.5s` after a monitor connects (and again at `3.5s`), resizes laptop-screen windows to the laptop's usable area: every Brave window, the focused window of the frontmost app, and any window already spanning the full width. Minimized, native full-screen, and dialog windows are left alone. Shows an **Allow Accessibility access…** link until permission is granted.
+- **Smooth True Tone on Connect**: On by default; see One-Way True Tone above.
+- **Setup… / Sync Now / Quit**: Reopen the setup wizard, force an immediate alignment, or exit the app.
 
 ---
 
@@ -171,9 +176,12 @@ Brightness-Sync/
 │   │   └── LoginItemManager.swift  # SMAppService.mainApp wrapper
 │   └── MonitorControlSyncApp/
 │       ├── MonitorControlSyncApp.swift     # NSApplication accessory delegate, status icon, CGDisplay & IOPS observers
-│       ├── PopoverViewController.swift # Native AppKit menu bar popover UI
+│       ├── PopoverView.swift           # SwiftUI menu bar popover
+│       ├── SetupWizardView.swift       # SwiftUI first-run setup wizard + window controller
+│       ├── AppSettingsModel.swift      # Live switches + Accessibility/MonitorControl/login state
+│       ├── DesignSystem.swift          # Paper design system components + brand mark
+│       ├── ScreenshotRenderer.swift    # --render-screenshots <dir> for docs images
 │       ├── TrueToneSmoother.swift      # One-way True Tone warm-up when a monitor connects
-│       ├── SetupChecklistWindowController.swift # First-run setup: permissions + MonitorControl companion settings
 │       ├── MonitorControlSettings.swift # Reads/changes MonitorControl's companion-relevant settings
 │       └── WindowFiller.swift          # Re-fills laptop windows after a monitor connects (Accessibility API)
 ├── Tests/

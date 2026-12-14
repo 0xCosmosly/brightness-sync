@@ -28,10 +28,7 @@ final class WindowFiller {
             if UserDefaults.standard.object(forKey: Self.enabledKey) == nil { return false }
             return UserDefaults.standard.bool(forKey: Self.enabledKey)
         }
-        set {
-            UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
-            if newValue { _ = Self.requestAccessibility(prompt: true) }
-        }
+        set { UserDefaults.standard.set(newValue, forKey: Self.enabledKey) }
     }
 
     static var hasAccessibility: Bool { AXIsProcessTrusted() }

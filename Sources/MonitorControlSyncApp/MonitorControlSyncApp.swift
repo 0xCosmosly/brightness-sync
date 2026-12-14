@@ -2,6 +2,7 @@ import AppKit
 import MonitorControlSyncCore
 import Combine
 import CoreGraphics
+import SwiftUI
 import IOKit.ps
 
 private func displayReconfigurationCallback(
@@ -31,6 +32,12 @@ private func powerSourceChangedCallback(_ context: UnsafeMutableRawPointer?) {
 @main
 struct MonitorControlSyncMain {
     static func main() {
+        let args = CommandLine.arguments
+        if let flag = args.firstIndex(of: "--render-screenshots"), flag + 1 < args.count {
+            _ = NSApplication.shared
+            MainActor.assumeIsolated { ScreenshotRenderer.run(outputDirectory: args[flag + 1]) }
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -56,10 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let loginItemManager = LoginItemManager()
     private let windowFiller = WindowFiller()
     private let trueToneSmoother = TrueToneSmoother()
-    private lazy var setupController = SetupChecklistWindowController(
-        windowFiller: windowFiller,
-        loginItemManager: loginItemManager
-    )
+    private lazy var settingsModel = AppSettingsModel(windowFiller: windowFiller, loginItemManager: loginItemManager)
+    private lazy var setupController = SetupWindowController(settings: settingsModel, coordinator: coordinator)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if terminateIfDuplicateInstance() {
@@ -83,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             RunLoop.main.add(pollTimer, forMode: .common)
         }
 
-        if SetupChecklistWindowController.needsAttention(windowFiller: windowFiller) {
+        if settingsModel.needsAttention {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 self?.showSetup()
             }
@@ -193,16 +198,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupPopover() {
-        let vc = PopoverViewController(
+        let view = PopoverView(
             coordinator: coordinator,
-            loginItemManager: loginItemManager,
-            windowFiller: windowFiller,
+            settings: settingsModel,
             onOpenSetup: { [weak self] in self?.showSetup() },
             onQuit: { NSApp.terminate(nil) }
         )
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = .preferredContentSize
 
         let pop = NSPopover()
-        pop.contentViewController = vc
+        pop.contentViewController = host
         pop.behavior = .transient
         pop.animates = true
         popover = pop
@@ -314,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            loginItemManager.refresh()
+            settingsModel.refresh()
             coordinator.poll()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()

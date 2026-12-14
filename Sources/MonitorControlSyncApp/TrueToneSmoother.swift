@@ -47,7 +47,8 @@ final class TrueToneSmoother {
 
     /// Call as soon as a display is added (no debounce: the first True Tone ramp starts immediately).
     func displayAdded(_ displayID: CGDirectDisplayID) {
-        guard client != nil, CGDisplayIsBuiltin(displayID) == 0, !active.contains(displayID) else { return }
+        let enabled = UserDefaults.standard.object(forKey: "MonitorControlSync.smoothTrueToneOnConnect") as? Bool ?? true
+        guard enabled, client != nil, CGDisplayIsBuiltin(displayID) == 0, !active.contains(displayID) else { return }
         active.insert(displayID)
         hold(displayID, startedAt: Date(), confirmed: false)
     }
