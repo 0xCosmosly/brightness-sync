@@ -25,6 +25,7 @@
 
 - [✨ Why Brightness Sync?](#-why-brightness-sync)
 - [🤝 Companion to MonitorControl](#-companion-to-monitorcontrol)
+  - [⚙️ Disable Brightness Sync in MonitorControl](#️-disable-brightness-sync-in-monitorcontrol)
 - [🚀 Quick Start: Build & Install](#-quick-start-build--install)
 - [🧭 How Syncing Works](#-how-syncing-works)
 - [🖥️ Menu Bar Controls](#️-menu-bar-controls)
@@ -57,7 +58,27 @@
 - **Prevent your MacBook display from dimming when unplugged** from your monitor or charger.
 
 > [!IMPORTANT]
-> **Turn off MonitorControl's "Sync brightness" option** when using Brightness Sync. MonitorControl's sync copies brightness *changes* (deltas) between displays rather than matching levels, and two apps syncing the same screens can feed each other until both screens dim to black (most visibly a few seconds after wake). Brightness Sync shows a warning in its menu when MonitorControl's sync is on. All other MonitorControl features (keyboard keys, volume, per-display controls) work normally alongside Brightness Sync.
+> **Turn off MonitorControl's brightness sync** when using Brightness Sync ([how to](#️-disable-brightness-sync-in-monitorcontrol)). Only one app should sync your displays.
+
+### ⚙️ Disable Brightness Sync in MonitorControl
+
+MonitorControl has its own option, **"Sync brightness changes from Built-in and Apple displays"**. It copies brightness *changes* (deltas) from one display to the others instead of matching levels. If it stays on alongside Brightness Sync, the two apps react to each other's changes and can push both screens down to black, most visibly a few seconds after waking from sleep or starting up with a monitor attached.
+
+**In MonitorControl's settings:**
+1. Click the **MonitorControl** icon in the menu bar.
+2. Open **Settings…**.
+3. Go to the **General** tab.
+4. **Uncheck** **"Sync brightness changes from Built-in and Apple displays"**.
+
+**Or from Terminal:**
+
+```bash
+osascript -e 'quit app "MonitorControl"'
+defaults write app.monitorcontrol.MonitorControl enableBrightnessSync -bool false
+open -a MonitorControl
+```
+
+Everything else in MonitorControl (brightness and volume keys, the on-screen display, per-display sliders, contrast) keeps working alongside Brightness Sync. If MonitorControl's sync is turned back on, Brightness Sync shows an orange warning in its menu bar popover.
 
 ---
 
@@ -84,6 +105,9 @@ What `scripts/build_app.sh` does:
 4. Ad-hoc signs the bundle (`codesign --force --deep --sign -`) and installs it to `/Applications/Brightness Sync.app`.
 
 On first launch from `/Applications`, Brightness Sync registers itself in **System Settings → General → Login Items** so it starts automatically on login.
+
+> [!TIP]
+> Using MonitorControl too? [Disable its brightness sync](#️-disable-brightness-sync-in-monitorcontrol) after installing.
 
 ---
 
@@ -163,7 +187,7 @@ Brightness-Sync/
 
 <details>
 <summary><strong>What if I already use MonitorControl?</strong></summary>
-<p>Brightness Sync is designed as a companion to MonitorControl. Keep Auto-Sync enabled in Brightness Sync and turn <strong>off</strong> MonitorControl's own "Sync brightness" option, so only one app syncs the displays. MonitorControl's keyboard, volume, and per-display controls keep working.</p>
+<p>Brightness Sync is designed as a companion to MonitorControl. Keep Auto-Sync enabled in Brightness Sync and turn <strong>off</strong> MonitorControl's own "Sync brightness changes from Built-in and Apple displays" option (<a href="#️-disable-brightness-sync-in-monitorcontrol">steps</a>), so only one app syncs the displays. MonitorControl's keyboard, volume, and per-display controls keep working.</p>
 </details>
 
 <details>
