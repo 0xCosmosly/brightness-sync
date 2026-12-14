@@ -11,7 +11,11 @@ private func displayReconfigurationCallback(
 ) {
     guard !flags.contains(.beginConfigurationFlag), let userInfo else { return }
     let delegate = Unmanaged<AppDelegate>.fromOpaque(userInfo).takeUnretainedValue()
+    let added = flags.contains(.addFlag)
     DispatchQueue.main.async {
+        if added {
+            delegate.handleDisplayAdded(displayID)
+        }
         delegate.handleDisplayTopologyChanged()
     }
 }
@@ -51,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var coordinator = SyncCoordinator(backend: backend)
     private let loginItemManager = LoginItemManager()
     private let windowFiller = WindowFiller()
+    private let trueToneSmoother = TrueToneSmoother()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if terminateIfDuplicateInstance() {
@@ -81,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         pollTimer?.invalidate()
         pollTimer = nil
+        trueToneSmoother.releaseAll()
         topologyDebounceWorkItem?.cancel()
         if isRegisteredForDisplayEvents {
             let userInfo = Unmanaged.passUnretained(self).toOpaque()
@@ -91,6 +97,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSourceRunLoopSource, .defaultMode)
             self.powerSourceRunLoopSource = nil
         }
+    }
+
+    func handleDisplayAdded(_ displayID: CGDirectDisplayID) {
+        trueToneSmoother.displayAdded(displayID)
     }
 
     func handleDisplayTopologyChanged() {

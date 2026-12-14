@@ -45,6 +45,7 @@
 - 🎯 **Drift & Slow-Wake Resilience**: Re-verifies newly connected Thunderbolt displays over a `4.5s` settle window and reconciles subtle Auto-Brightness slider drift so both displays stay visually aligned in Control Center and System Settings.
 - 🔦 **Native Menu Bar App**: Runs silently as a background accessory (`LSUIElement = true`, no Dock icon) with a monochrome template flashlight + sync menu bar icon that adapts automatically to light and dark menu bars.
 - 🪟 **Fill Laptop Windows on Connect**: When you plug in a monitor, macOS moves the Dock to it but leaves your laptop windows at their Dock-squeezed size, showing an empty strip at the bottom. Monitor Control Sync re-fills Brave and the window you're using on the laptop screen (plus any window that was already full-width) to the whole usable area. Optional; needs Accessibility access.
+- 🎨 **One-Way True Tone on Connect**: Apple displays like the Studio Display connect in two stages, and macOS rebuilds the monitor's color setup when its USB side (and light sensor) comes online, so True Tone goes warm → cool → warm. Monitor Control Sync pauses True Tone on just that monitor until the rebuild, using macOS's per-display preset override (your True Tone setting is never changed), so the color warms up once. The pause is released automatically, with a 10s safety timeout.
 - 🚀 **Open at Login**: Automatically registers with macOS Login Items via `SMAppService.mainApp`.
 
 ---
@@ -161,6 +162,7 @@ Brightness-Sync/
 │   └── MonitorControlSyncApp/
 │       ├── MonitorControlSyncApp.swift     # NSApplication accessory delegate, status icon, CGDisplay & IOPS observers
 │       ├── PopoverViewController.swift # Native AppKit menu bar popover UI
+│       ├── TrueToneSmoother.swift      # One-way True Tone warm-up when a monitor connects
 │       └── WindowFiller.swift          # Re-fills laptop windows after a monitor connects (Accessibility API)
 ├── Tests/
 │   └── MonitorControlSyncCoreTests/
