@@ -17,37 +17,18 @@ func drawMark(in rect: NSRect, context: CGContext) {
     context.saveGState()
     context.translateBy(x: rect.minX, y: rect.maxY)
     context.scaleBy(x: rect.width / 18, y: -rect.height / 18)
-    context.setStrokeColor(NSColor.black.cgColor)
-    context.setLineJoin(.round)
-    func deg(_ d: CGFloat) -> CGFloat { d * .pi / 180 }
-
-    context.setLineWidth(1.6)
-    context.setLineCap(.butt)
-    context.addArc(center: CGPoint(x: 9, y: 9), radius: 7.1, startAngle: deg(-93), endAngle: deg(-173), clockwise: true)
-    context.strokePath()
-    context.addArc(center: CGPoint(x: 9, y: 9), radius: 7.1, startAngle: deg(87), endAngle: deg(7), clockwise: true)
-    context.strokePath()
-
-    context.setLineWidth(1.35)
-    context.move(to: CGPoint(x: 6.2, y: 4.5))
-    context.addLine(to: CGPoint(x: 11.8, y: 4.5))
-    context.addLine(to: CGPoint(x: 10.5, y: 7.4))
-    context.addLine(to: CGPoint(x: 7.5, y: 7.4))
+    context.setFillColor(NSColor.black.cgColor)
+    // One outline: head flares out from the body; only the bottom corners are rounded.
+    context.move(to: CGPoint(x: 4.6, y: 2.6))
+    context.addLine(to: CGPoint(x: 13.4, y: 2.6))
+    context.addLine(to: CGPoint(x: 11.3, y: 7.2))
+    context.addLine(to: CGPoint(x: 11.3, y: 14.5))
+    context.addQuadCurve(to: CGPoint(x: 10.2, y: 15.6), control: CGPoint(x: 11.3, y: 15.6))
+    context.addLine(to: CGPoint(x: 7.8, y: 15.6))
+    context.addQuadCurve(to: CGPoint(x: 6.7, y: 14.5), control: CGPoint(x: 6.7, y: 15.6))
+    context.addLine(to: CGPoint(x: 6.7, y: 7.2))
     context.closePath()
-    context.strokePath()
-
-    context.move(to: CGPoint(x: 7.5, y: 7.4))
-    context.addLine(to: CGPoint(x: 7.5, y: 13.1))
-    context.addQuadCurve(to: CGPoint(x: 8.3, y: 13.9), control: CGPoint(x: 7.5, y: 13.9))
-    context.addLine(to: CGPoint(x: 9.7, y: 13.9))
-    context.addQuadCurve(to: CGPoint(x: 10.5, y: 13.1), control: CGPoint(x: 10.5, y: 13.9))
-    context.addLine(to: CGPoint(x: 10.5, y: 7.4))
-    context.strokePath()
-
-    context.setLineCap(.round)
-    context.move(to: CGPoint(x: 9, y: 9.3))
-    context.addLine(to: CGPoint(x: 9, y: 11.0))
-    context.strokePath()
+    context.fillPath()
     context.restoreGState()
 }
 
