@@ -6,6 +6,7 @@ final class PopoverViewController: NSViewController {
     private let coordinator: SyncCoordinator
     private let loginItemManager: LoginItemManager
     private let windowFiller: WindowFiller
+    private let onOpenSetup: () -> Void
     private let onQuit: () -> Void
 
     private var cancellables: Set<AnyCancellable> = []
@@ -31,15 +32,17 @@ final class PopoverViewController: NSViewController {
     private let approvalButton = NSButton(title: "Approve in Login Items Settings…", target: nil, action: nil)
     private let loginErrorLabel = NSTextField(wrappingLabelWithString: "")
     private let conflictLabel = NSTextField(wrappingLabelWithString:
-        "MonitorControl's \"Sync brightness\" is on. Turn it off in MonitorControl's settings: two apps syncing the same screens can dim them to black."
+        "MonitorControl's \"Sync brightness\" is on, which can dim your screens to black. Click Setup… below to turn it off."
     )
 
     init(
         coordinator: SyncCoordinator,
         loginItemManager: LoginItemManager,
         windowFiller: WindowFiller,
+        onOpenSetup: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
+        self.onOpenSetup = onOpenSetup
         self.coordinator = coordinator
         self.loginItemManager = loginItemManager
         self.windowFiller = windowFiller
@@ -249,7 +252,13 @@ final class PopoverViewController: NSViewController {
         quitButton.font = .systemFont(ofSize: 12)
         quitButton.contentTintColor = .secondaryLabelColor
 
-        let row = NSStackView(views: [syncNowButton, NSView(), quitButton])
+        let setupButton = NSButton(title: "Setup…", target: self, action: #selector(setupClicked(_:)))
+        setupButton.isBordered = false
+        setupButton.controlSize = .small
+        setupButton.font = .systemFont(ofSize: 12)
+        setupButton.contentTintColor = .secondaryLabelColor
+
+        let row = NSStackView(views: [syncNowButton, NSView(), setupButton, quitButton])
         row.orientation = .horizontal
         row.alignment = .centerY
         return row
@@ -411,6 +420,10 @@ final class PopoverViewController: NSViewController {
         let value = Float(sender.doubleValue)
         percentLabel.stringValue = "\(Int((value * 100).rounded()))%"
         coordinator.setBrightnessManually(value)
+    }
+
+    @objc private func setupClicked(_ sender: Any?) {
+        onOpenSetup()
     }
 
     @objc private func fillToggled(_ sender: NSSwitch) {

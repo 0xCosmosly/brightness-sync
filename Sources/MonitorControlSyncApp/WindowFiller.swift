@@ -24,7 +24,8 @@ final class WindowFiller {
 
     var isEnabled: Bool {
         get {
-            if UserDefaults.standard.object(forKey: Self.enabledKey) == nil { return true }
+            // Off until the user opts in during setup.
+            if UserDefaults.standard.object(forKey: Self.enabledKey) == nil { return false }
             return UserDefaults.standard.bool(forKey: Self.enabledKey)
         }
         set {

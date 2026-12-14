@@ -56,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let loginItemManager = LoginItemManager()
     private let windowFiller = WindowFiller()
     private let trueToneSmoother = TrueToneSmoother()
+    private lazy var setupController = SetupChecklistWindowController(
+        windowFiller: windowFiller,
+        loginItemManager: loginItemManager
+    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if terminateIfDuplicateInstance() {
@@ -64,9 +68,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         migrateLegacySettingsIfNeeded()
         configureInitialLoginItemIfNeeded()
-        if windowFiller.isEnabled && !WindowFiller.hasAccessibility {
-            WindowFiller.requestAccessibility(prompt: true)
-        }
         setupStatusItem()
         setupPopover()
         observeCoordinator()
@@ -81,6 +82,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let pollTimer {
             RunLoop.main.add(pollTimer, forMode: .common)
         }
+
+        if SetupChecklistWindowController.needsAttention(windowFiller: windowFiller) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.showSetup()
+            }
+        }
+    }
+
+    func showSetup() {
+        popover?.performClose(nil)
+        setupController.present()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -185,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator: coordinator,
             loginItemManager: loginItemManager,
             windowFiller: windowFiller,
+            onOpenSetup: { [weak self] in self?.showSetup() },
             onQuit: { NSApp.terminate(nil) }
         )
 

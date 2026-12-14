@@ -44,7 +44,7 @@
 - 🔋 **No Dimming on Unplug**: Unplugging a Thunderbolt display (such as an Apple Studio Display providing USB-C power) can cause macOS to shift or dim your MacBook's brightness. Monitor Control Sync detects display-disconnect and `IOKit.ps` power-source transitions and holds your laptop at its exact pre-unplug brightness.
 - 🎯 **Drift & Slow-Wake Resilience**: Re-verifies newly connected Thunderbolt displays over a `4.5s` settle window and reconciles subtle Auto-Brightness slider drift so both displays stay visually aligned in Control Center and System Settings.
 - 🔦 **Native Menu Bar App**: Runs silently as a background accessory (`LSUIElement = true`, no Dock icon) with a monochrome template flashlight + sync menu bar icon that adapts automatically to light and dark menu bars.
-- 🪟 **Fill Laptop Windows on Connect**: When you plug in a monitor, macOS moves the Dock to it but leaves your laptop windows at their Dock-squeezed size, showing an empty strip at the bottom. Monitor Control Sync re-fills Brave and the window you're using on the laptop screen (plus any window that was already full-width) to the whole usable area. Optional; needs Accessibility access.
+- 🪟 **Fill Laptop Windows on Connect**: When you plug in a monitor, macOS moves the Dock to it but leaves your laptop windows at their Dock-squeezed size, showing an empty strip at the bottom. Monitor Control Sync re-fills Brave and the window you're using on the laptop screen (plus any window that was already full-width) to the whole usable area. Optional (you're asked during setup); needs Accessibility access.
 - 🎨 **One-Way True Tone on Connect**: Apple displays like the Studio Display connect in two stages, and macOS rebuilds the monitor's color setup when its USB side (and light sensor) comes online, so True Tone goes warm → cool → warm. Monitor Control Sync pauses True Tone on just that monitor until the rebuild, using macOS's per-display preset override (your True Tone setting is never changed), so the color warms up once. The pause is released automatically, with a 10s safety timeout.
 - 🚀 **Open at Login**: Automatically registers with macOS Login Items via `SMAppService.mainApp`.
 
@@ -108,6 +108,16 @@ What `scripts/build_app.sh` does:
 
 On first launch from `/Applications`, Monitor Control Sync registers itself in **System Settings → General → Login Items** so it starts automatically on login.
 
+### First-run setup checklist
+
+On first launch, Monitor Control Sync opens a short **setup checklist**. It reopens by itself whenever something it depends on goes missing (for example Accessibility access after an update, or MonitorControl's own sync being turned back on), and you can open it any time from **Setup…** in the menu:
+
+1. **Fill laptop windows when a monitor connects?** Your choice; off by default.
+2. **Allow Accessibility access** (only if window filling is on). Clears any stale permission entry and asks again.
+3. **Turn off MonitorControl's "Sync brightness"** (if MonitorControl is installed). One click; MonitorControl is restarted to apply it.
+4. **Turn off MonitorControl's combined dimming** (recommended). Stops MonitorControl rewriting the monitor's colors on connect, a source of flicker; the darkest level becomes the monitor's own minimum.
+5. **Open at login.**
+
 > [!TIP]
 > Using MonitorControl too? [Turn off its brightness sync](#️-turn-off-monitorcontrols-sync-brightness-option) after installing.
 
@@ -141,8 +151,8 @@ Click the **flashlight + sync** icon in the menu bar to open the popover:
 - **Displays List**: Shows each online controllable display and its live brightness percentage.
 - **Auto-Sync Brightness**: Pause or resume automatic syncing without quitting the app.
 - **Open at Login**: Enable or disable launch at login via `SMAppService.mainApp`.
-- **Fill Laptop Windows on Connect**: On by default. About `1.5s` after a monitor connects (and again at `3.5s`), resizes laptop-screen windows to the laptop's usable area: every Brave window, the focused window of the frontmost app, and any window already spanning the full width. Minimized, native full-screen, and dialog windows are left alone. Shows an **Allow Accessibility access…** link until permission is granted.
-- **Sync Now / Quit**: Force an immediate alignment or exit the app.
+- **Fill Laptop Windows on Connect**: Off until you turn it on (the setup checklist asks). About `1.5s` after a monitor connects (and again at `3.5s`), resizes laptop-screen windows to the laptop's usable area: every Brave window, the focused window of the frontmost app, and any window already spanning the full width. Minimized, native full-screen, and dialog windows are left alone. Shows an **Allow Accessibility access…** link until permission is granted.
+- **Setup… / Sync Now / Quit**: Reopen the setup checklist, force an immediate alignment, or exit the app.
 
 ---
 
@@ -163,6 +173,8 @@ Brightness-Sync/
 │       ├── MonitorControlSyncApp.swift     # NSApplication accessory delegate, status icon, CGDisplay & IOPS observers
 │       ├── PopoverViewController.swift # Native AppKit menu bar popover UI
 │       ├── TrueToneSmoother.swift      # One-way True Tone warm-up when a monitor connects
+│       ├── SetupChecklistWindowController.swift # First-run setup: permissions + MonitorControl companion settings
+│       ├── MonitorControlSettings.swift # Reads/changes MonitorControl's companion-relevant settings
 │       └── WindowFiller.swift          # Re-fills laptop windows after a monitor connects (Accessibility API)
 ├── Tests/
 │   └── MonitorControlSyncCoreTests/
