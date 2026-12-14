@@ -24,6 +24,11 @@ public final class SyncCoordinator: ObservableObject {
         var lastReadAt: Date
         var lastWrittenTarget: Float?
         var settledAfterWrite: Float?
+        /// Slow auto-brightness drift in progress (small steps from the display's own light sensor).
+        var autoDriftStartedAt: Date?
+        var lastDriftAt: Date?
+        /// Follow-up steps of a user change (key ramp, slider drag) keep counting as user input until this time.
+        var userActiveUntil: Date = .distantPast
     }
 
     private struct PendingConnectState {
@@ -54,6 +59,12 @@ public final class SyncCoordinator: ObservableObject {
     private var hasStarted = false
 
     private let changeThreshold: Float = 0.005
+    /// A change at least this big between two polls (0.3s) is the user (keys, slider); smaller steps are auto-brightness.
+    private let userJumpThreshold: Float = 0.025
+    private let userActiveWindow: TimeInterval = 1.0
+    /// Auto-brightness drift is synced once the display has been still this long (or after autoMaxWait).
+    private let autoSettleDelay: TimeInterval = 1.5
+    private let autoMaxWait: TimeInterval = 5.0
     private let spreadTolerance: Float = 0.015
     private let quantizationTolerance: Float = 0.025
     private let settledTolerance: Float = 0.008
@@ -276,14 +287,29 @@ public final class SyncCoordinator: ObservableObject {
                 continue
             }
 
-            if abs(current - state.lastKnownBrightness) >= changeThreshold {
+            let delta = abs(current - state.lastKnownBrightness)
+            if delta >= changeThreshold && (delta >= userJumpThreshold || timestamp < state.userActiveUntil) {
+                // User change (brightness keys, Control Center or MonitorControl slider): sync right away.
                 state.lastKnownBrightness = current
                 state.lastWrittenTarget = nil
                 state.settledAfterWrite = nil
+                state.autoDriftStartedAt = nil
+                state.lastDriftAt = nil
+                state.userActiveUntil = timestamp.addingTimeInterval(userActiveWindow)
                 tracked[display.id] = state
                 if changedSource == nil {
                     changedSource = (display, current)
                 }
+            } else if delta >= changeThreshold {
+                // Auto-brightness drift: wait for it to settle before syncing (see settleAutoDrift).
+                state.lastKnownBrightness = current
+                state.lastWrittenTarget = nil
+                state.settledAfterWrite = nil
+                if state.autoDriftStartedAt == nil {
+                    state.autoDriftStartedAt = timestamp
+                }
+                state.lastDriftAt = timestamp
+                tracked[display.id] = state
             } else {
                 tracked[display.id] = state
             }
@@ -298,8 +324,11 @@ public final class SyncCoordinator: ObservableObject {
                     latestReadings[other.id] = newValue
                 }
             }
-        } else if syncEnabled && currentDisplays.count >= 2 && pendingConnect.isEmpty && !inUnplugPreserve {
-            reconcileDriftIfNeeded(currentDisplays: currentDisplays, readings: &latestReadings, at: timestamp)
+        } else if pendingConnect.isEmpty && !inUnplugPreserve {
+            settleAutoDrift(currentDisplays: currentDisplays, readings: &latestReadings, at: timestamp)
+            if syncEnabled && currentDisplays.count >= 2 {
+                reconcileDriftIfNeeded(currentDisplays: currentDisplays, readings: &latestReadings, at: timestamp)
+            }
         }
 
         publishDisplays(from: currentDisplays, readings: latestReadings)
@@ -581,6 +610,64 @@ public final class SyncCoordinator: ObservableObject {
         }
     }
 
+    /// The display whose light sensor leads auto-brightness: the built-in display when present.
+    private func autoBrightnessLeader(in displays: [DisplayDescriptor]) -> DisplayDescriptor? {
+        displays.first(where: \.isBuiltIn) ?? displays.first
+    }
+
+    /// Both displays keep their own auto-brightness. The laptop leads: once its drift settles, the
+    /// other displays are matched to it in one step. A follower's own sensor drift is pulled back
+    /// to the laptop's level once it settles, instead of being synced to the laptop.
+    private func settleAutoDrift(
+        currentDisplays: [DisplayDescriptor],
+        readings: inout [CGDirectDisplayID: Float],
+        at timestamp: Date
+    ) {
+        guard let leader = autoBrightnessLeader(in: currentDisplays), var leaderState = tracked[leader.id] else { return }
+
+        if let started = leaderState.autoDriftStartedAt, let lastDrift = leaderState.lastDriftAt,
+           timestamp.timeIntervalSince(lastDrift) >= autoSettleDelay
+            || timestamp.timeIntervalSince(started) >= autoMaxWait {
+            // Use the live reading so steps smaller than changeThreshold are matched too.
+            let value = readings[leader.id] ?? leaderState.lastKnownBrightness
+            leaderState.lastKnownBrightness = value
+            // Keep collecting a still-moving drift from now; settle it again later.
+            leaderState.autoDriftStartedAt = timestamp.timeIntervalSince(lastDrift) >= autoSettleDelay ? nil : timestamp
+            if leaderState.autoDriftStartedAt == nil {
+                leaderState.lastDriftAt = nil
+            }
+            tracked[leader.id] = leaderState
+            recordTargetBrightness(value, sourceName: leader.name, at: timestamp)
+
+            if syncEnabled {
+                let followers = currentDisplays.filter { display in
+                    guard display.id != leader.id else { return false }
+                    let reading = readings[display.id] ?? tracked[display.id]?.lastKnownBrightness ?? -1
+                    return abs(reading - value) > settledTolerance
+                }
+                applyTargetToDisplays(followers, target: value, cooldown: writeCooldown, at: timestamp)
+                for follower in followers {
+                    readings[follower.id] = value
+                }
+            }
+        }
+
+        guard leaderState.autoDriftStartedAt == nil else { return }
+        let target = store.lastBrightness ?? targetBrightness
+        for follower in currentDisplays where follower.id != leader.id {
+            guard var state = tracked[follower.id],
+                  let lastDrift = state.lastDriftAt,
+                  timestamp.timeIntervalSince(lastDrift) >= autoSettleDelay else { continue }
+            state.autoDriftStartedAt = nil
+            state.lastDriftAt = nil
+            tracked[follower.id] = state
+            if syncEnabled && abs(state.lastKnownBrightness - target) >= spreadTolerance {
+                applyTargetToDisplays([follower], target: target, cooldown: writeCooldown, at: timestamp)
+                readings[follower.id] = target
+            }
+        }
+    }
+
     private func reconcileDriftIfNeeded(
         currentDisplays: [DisplayDescriptor],
         readings: inout [CGDirectDisplayID: Float],
@@ -593,6 +680,10 @@ public final class SyncCoordinator: ObservableObject {
             return timestamp < state.suppressUntil
         }
         guard !anySuppressed else { return }
+        // Never fight auto-brightness that is still moving; settleAutoDrift handles it once it stops.
+        let anyDrifting = currentDisplays.contains { tracked[$0.id]?.autoDriftStartedAt != nil }
+        guard !anyDrifting else { return }
+        let leaderID = autoBrightnessLeader(in: currentDisplays)?.id
 
         let values = currentDisplays.compactMap { readings[$0.id] }
         guard let minVal = values.min(), let maxVal = values.max() else { return }
@@ -602,7 +693,7 @@ public final class SyncCoordinator: ObservableObject {
         guard (maxVal - minVal) >= spreadTolerance || maxDeviation >= spreadTolerance else { return }
 
         let drifted = currentDisplays.filter { display in
-            guard let val = readings[display.id] else { return false }
+            guard display.id != leaderID, let val = readings[display.id] else { return false }
             guard abs(val - target) >= spreadTolerance else { return false }
             // Avoid rewriting a display that already settled at its hardware-quantized step for this same target.
             if let state = tracked[display.id],
@@ -643,6 +734,8 @@ public final class SyncCoordinator: ObservableObject {
             state.lastKnownBrightness = clamped
             state.lastWrittenTarget = clamped
             state.settledAfterWrite = nil
+            state.autoDriftStartedAt = nil
+            state.lastDriftAt = nil
             state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(cooldown))
             tracked[display.id] = state
         }

@@ -122,7 +122,9 @@ On first launch from `/Applications`, Brightness Sync registers itself in **Syst
 | **Unplug monitor / switch to battery** | Restores the brightness from just before the unplug (rolling back any dim recorded in the preceding `2s`) and holds it on the MacBook for `5s`, undoing any dim from macOS or other brightness apps. Raising brightness during the hold is respected. |
 | **Wake from sleep / startup with monitor attached** | Applies the last brightness to every display (rolling back any fade recorded in the `2s` before sleep) and holds it for `8s`, undoing any late dim from macOS or other brightness apps. |
 | **Display fading to off (reading near `0`)** | Never treated as a brightness change: not saved and not synced to the other display. |
-| **Auto-Brightness drift** | Reconciles displays whenever their slider spread reaches `>= 0.01`. |
+| **You change brightness** (keys, Control Center, MonitorControl) | Detected as a quick jump (`>= 0.025` between polls, plus the tail of the same ramp) and synced to the other display instantly, in either direction. |
+| **Auto-brightness on the laptop** | Small, slow steps are collected and the monitor is matched **once** after the laptop settles (`1.5s` still, or at most every `5s` during a long ramp), instead of on every step. The laptop's light sensor leads. |
+| **Auto-brightness on the monitor** | Both displays keep auto-brightness on. When the monitor's own sensor nudges it away from the laptop, it is pulled back to the laptop's level after it settles; the laptop is not changed. |
 
 ### Display Control Backends
 1. **Apple `DisplayServices` (`DisplayServices.framework`)**: Used for the MacBook built-in display, Apple Studio Display, Pro Display XDR, and Apple-supported external displays (`DisplayServicesGetBrightness` / `DisplayServicesSetBrightness`).

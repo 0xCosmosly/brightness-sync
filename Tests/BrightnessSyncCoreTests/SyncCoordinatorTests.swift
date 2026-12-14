@@ -572,7 +572,108 @@ struct SyncCoordinatorTests {
         backend.brightnessValues[4] = 0.756
         coordinator.poll()
 
-        #expect(abs((backend.brightnessValues[1] ?? 0) - (backend.brightnessValues[4] ?? 1)) < 0.001)
+        // Auto drift settles, then the laptop's level wins.
+        clock.advance(by: 2.0)
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.740) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.740) < 0.001)
+    }
+
+    private func makeSyncedPair(_ level: Float) -> (MockBrightnessBackend, MockBrightnessStore, TestClock, SyncCoordinator) {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: level, 4: level]
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+        clock.advance(by: 5.0)
+        coordinator.poll()
+        backend.writeHistory.removeAll()
+        return (backend, store, clock, coordinator)
+    }
+
+    @Test("Laptop auto-brightness drift syncs once after it settles, not every step")
+    func laptopAutoDriftSyncsOnceSettled() {
+        let (backend, store, clock, coordinator) = makeSyncedPair(0.5446)
+
+        // Auto-brightness ramps the laptop up in small steps.
+        for value: Float in [0.5506, 0.5566, 0.5626, 0.5686, 0.5746, 0.5806, 0.5866, 0.5926] {
+            clock.advance(by: 0.6)
+            backend.brightnessValues[1] = value
+            coordinator.poll()
+        }
+        #expect(backend.writeHistory.isEmpty)
+
+        // Final step is smaller than the change threshold but still matched once settled.
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.5968
+        coordinator.poll()
+        clock.advance(by: 1.5)
+        coordinator.poll()
+
+        #expect(backend.writeHistory.count == 1)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.5968) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.5968) < 0.001)
+    }
+
+    @Test("Long continuous laptop drift still syncs every few seconds")
+    func longLaptopDriftSyncsPeriodically() {
+        let (backend, _, clock, coordinator) = makeSyncedPair(0.40)
+        var value: Float = 0.40
+        for _ in 0..<20 {
+            clock.advance(by: 0.3)
+            value += 0.006
+            backend.brightnessValues[1] = value
+            coordinator.poll()
+        }
+        #expect(!backend.writeHistory.filter { $0.0 == 4 }.isEmpty)
+    }
+
+    @Test("Monitor's own auto-brightness drift is pulled back to the laptop")
+    func monitorAutoDriftFollowsLaptop() {
+        let (backend, store, clock, coordinator) = makeSyncedPair(0.50)
+
+        for value: Float in [0.508, 0.516, 0.524, 0.532] {
+            clock.advance(by: 0.6)
+            backend.brightnessValues[4] = value
+            coordinator.poll()
+        }
+        #expect(backend.writeHistory.isEmpty)
+
+        clock.advance(by: 2.0)
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.50) < 0.001)
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.50) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.50) < 0.001)
+    }
+
+    @Test("Brightness key on the monitor syncs instantly, including the tail of its ramp")
+    func monitorKeyPressSyncsInstantly() {
+        let (backend, store, clock, coordinator) = makeSyncedPair(0.50)
+
+        clock.advance(by: 0.3)
+        backend.brightnessValues[4] = 0.55
+        coordinator.poll()
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.55) < 0.001)
+
+        // Remainder of the smooth key ramp is a small step but still the user's change.
+        clock.advance(by: 0.3)
+        backend.brightnessValues[4] = 0.5625
+        coordinator.poll()
+        clock.advance(by: 3.0)
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.5625) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.5625) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.5625) < 0.001)
     }
 
     @Test("Quantized hardware step does not cause reconcile flicker loop")
