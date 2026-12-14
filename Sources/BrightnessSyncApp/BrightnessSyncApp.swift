@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let backend = MacOSBrightnessBackend()
     private lazy var coordinator = SyncCoordinator(backend: backend)
     private let loginItemManager = LoginItemManager()
+    private let windowFiller = WindowFiller()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if terminateIfDuplicateInstance() {
@@ -57,6 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         configureInitialLoginItemIfNeeded()
+        if windowFiller.isEnabled && !WindowFiller.hasAccessibility {
+            WindowFiller.requestAccessibility(prompt: true)
+        }
         setupStatusItem()
         setupPopover()
         observeCoordinator()
@@ -92,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         topologyDebounceWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             self?.coordinator.handleTopologyChange()
+            self?.windowFiller.handleDisplayTopologyChanged()
         }
         topologyDebounceWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
@@ -148,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = PopoverViewController(
             coordinator: coordinator,
             loginItemManager: loginItemManager,
+            windowFiller: windowFiller,
             onQuit: { NSApp.terminate(nil) }
         )
 

@@ -5,6 +5,7 @@ import Combine
 final class PopoverViewController: NSViewController {
     private let coordinator: SyncCoordinator
     private let loginItemManager: LoginItemManager
+    private let windowFiller: WindowFiller
     private let onQuit: () -> Void
 
     private var cancellables: Set<AnyCancellable> = []
@@ -25,6 +26,8 @@ final class PopoverViewController: NSViewController {
 
     private let syncSwitch = NSSwitch()
     private let loginSwitch = NSSwitch()
+    private let fillSwitch = NSSwitch()
+    private let accessibilityButton = NSButton(title: "Allow Accessibility access to fill windows…", target: nil, action: nil)
     private let approvalButton = NSButton(title: "Approve in Login Items Settings…", target: nil, action: nil)
     private let loginErrorLabel = NSTextField(wrappingLabelWithString: "")
     private let conflictLabel = NSTextField(wrappingLabelWithString:
@@ -34,10 +37,12 @@ final class PopoverViewController: NSViewController {
     init(
         coordinator: SyncCoordinator,
         loginItemManager: LoginItemManager,
+        windowFiller: WindowFiller,
         onQuit: @escaping () -> Void
     ) {
         self.coordinator = coordinator
         self.loginItemManager = loginItemManager
+        self.windowFiller = windowFiller
         self.onQuit = onQuit
         super.init(nibName: nil, bundle: nil)
     }
@@ -194,6 +199,19 @@ final class PopoverViewController: NSViewController {
         loginSwitch.action = #selector(loginToggled(_:))
         let loginRow = makeToggleRow(title: "Open at Login", toggle: loginSwitch)
 
+        fillSwitch.controlSize = .small
+        fillSwitch.target = self
+        fillSwitch.action = #selector(fillToggled(_:))
+        let fillRow = makeToggleRow(title: "Fill Laptop Windows on Connect", toggle: fillSwitch)
+        fillRow.toolTip = "When a monitor connects, resize Brave and the active laptop window to fill the laptop screen."
+
+        accessibilityButton.bezelStyle = .inline
+        accessibilityButton.isBordered = false
+        accessibilityButton.font = .systemFont(ofSize: 11)
+        accessibilityButton.contentTintColor = .controlAccentColor
+        accessibilityButton.target = self
+        accessibilityButton.action = #selector(openAccessibilitySettings(_:))
+
         approvalButton.bezelStyle = .inline
         approvalButton.isBordered = false
         approvalButton.font = .systemFont(ofSize: 11)
@@ -208,12 +226,13 @@ final class PopoverViewController: NSViewController {
         conflictLabel.textColor = .systemOrange
         conflictLabel.preferredMaxLayoutWidth = 260
 
-        let section = NSStackView(views: [syncRow, loginRow, approvalButton, loginErrorLabel, conflictLabel])
+        let section = NSStackView(views: [syncRow, loginRow, fillRow, accessibilityButton, approvalButton, loginErrorLabel, conflictLabel])
         section.orientation = .vertical
         section.alignment = .leading
         section.spacing = 7
         syncRow.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
         loginRow.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+        fillRow.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
         return section
     }
 
@@ -324,6 +343,9 @@ final class PopoverViewController: NSViewController {
         }
 
         conflictLabel.isHidden = !Self.isMonitorControlSyncEnabled()
+
+        fillSwitch.state = windowFiller.isEnabled ? .on : .off
+        accessibilityButton.isHidden = !windowFiller.isEnabled || WindowFiller.hasAccessibility
     }
 
     /// MonitorControl's own brightness sync fights ours (it copies deltas back and forth).
@@ -389,6 +411,18 @@ final class PopoverViewController: NSViewController {
         let value = Float(sender.doubleValue)
         percentLabel.stringValue = "\(Int((value * 100).rounded()))%"
         coordinator.setBrightnessManually(value)
+    }
+
+    @objc private func fillToggled(_ sender: NSSwitch) {
+        windowFiller.isEnabled = (sender.state == .on)
+        refreshUI()
+    }
+
+    @objc private func openAccessibilitySettings(_ sender: Any?) {
+        WindowFiller.requestAccessibility(prompt: true)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func syncToggled(_ sender: NSSwitch) {

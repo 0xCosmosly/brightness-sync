@@ -1,0 +1,182 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+
+/// When an external monitor connects, macOS moves the Dock off the laptop screen but leaves laptop
+/// windows at their old, Dock-squeezed size, so a strip of wallpaper shows at the bottom.
+/// `WindowFiller` re-fills those windows to the laptop's usable area using the Accessibility API.
+///
+/// Filled on the laptop screen:
+/// - every Brave Browser window,
+/// - the focused window of the frontmost app,
+/// - any window that was already filling the laptop screen's width (the ones the Dock squeezed).
+/// Minimized, native full-screen and non-standard windows (dialogs, palettes) are left alone.
+final class WindowFiller {
+    static let enabledKey = "BrightnessSync.fillWindowsOnConnect"
+    private static let alwaysFillBundleIDs: Set<String> = [
+        "com.brave.Browser",
+        "com.brave.Browser.beta",
+        "com.brave.Browser.nightly",
+    ]
+
+    private var lastExternalCount: Int
+    private var pendingWork: [DispatchWorkItem] = []
+
+    var isEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.enabledKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: Self.enabledKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
+            if newValue { _ = Self.requestAccessibility(prompt: true) }
+        }
+    }
+
+    static var hasAccessibility: Bool { AXIsProcessTrusted() }
+
+    @discardableResult
+    static func requestAccessibility(prompt: Bool) -> Bool {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    init() {
+        lastExternalCount = Self.externalDisplayCount()
+    }
+
+    /// Call on every display reconfiguration; fills windows only when an external display was added.
+    func handleDisplayTopologyChanged() {
+        let count = Self.externalDisplayCount()
+        defer { lastExternalCount = count }
+        guard count > lastExternalCount, isEnabled else { return }
+
+        pendingWork.forEach { $0.cancel() }
+        pendingWork.removeAll()
+        // The Dock moves to the new main display and the laptop's usable area grows a moment later.
+        for delay in [1.5, 3.5] {
+            let work = DispatchWorkItem { [weak self] in self?.fillLaptopWindows() }
+            pendingWork.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    func fillLaptopWindows() {
+        guard Self.hasAccessibility,
+              let laptop = Self.builtInScreen(),
+              let primary = NSScreen.screens.first else { return }
+
+        // Accessibility uses top-left-origin coordinates relative to the primary display.
+        let visible = laptop.visibleFrame
+        let full = laptop.frame
+        let target = CGRect(
+            x: visible.minX,
+            y: primary.frame.maxY - visible.maxY,
+            width: visible.width,
+            height: visible.height
+        )
+        let laptopAX = CGRect(
+            x: full.minX,
+            y: primary.frame.maxY - full.maxY,
+            width: full.width,
+            height: full.height
+        )
+
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isHidden {
+            let appElement = AXUIElementCreateApplication(app.processIdentifier)
+            let alwaysFill = app.bundleIdentifier.map { Self.alwaysFillBundleIDs.contains($0) } ?? false
+            let focused = app.processIdentifier == frontPID ? Self.focusedWindow(of: appElement) : nil
+
+            for window in Self.windows(of: appElement) {
+                guard Self.isFillable(window), let frame = Self.frame(of: window),
+                      laptopAX.contains(CGPoint(x: frame.midX, y: frame.midY)) else { continue }
+
+                let isFocused = focused.map { CFEqual($0, window) } ?? false
+                let spansWidth = abs(frame.minX - target.minX) <= 2 && abs(frame.width - target.width) <= 2
+                guard alwaysFill || isFocused || spansWidth else { continue }
+                // Already filling (within a couple of points): leave it untouched.
+                if abs(frame.minY - target.minY) <= 6 && abs(frame.maxY - target.maxY) <= 2 && spansWidth { continue }
+
+                Self.setFrame(target, of: window)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func externalDisplayCount() -> Int {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return 0 }
+        return ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 && CGDisplayIsActive($0) != 0 }.count
+    }
+
+    private static func builtInScreen() -> NSScreen? {
+        NSScreen.screens.first { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+            return CGDisplayIsBuiltin(CGDirectDisplayID(number.uint32Value)) != 0
+        }
+    }
+
+    private static func windows(of app: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return [] }
+        return windows
+    }
+
+    private static func focusedWindow(of app: AXUIElement) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func isFillable(_ window: AXUIElement) -> Bool {
+        if boolAttribute(window, kAXMinimizedAttribute) == true { return false }
+        if boolAttribute(window, "AXFullScreen") == true { return false }
+        var subrole: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, kAXSubroleAttribute as CFString, &subrole) == .success,
+           let subrole = subrole as? String, subrole != (kAXStandardWindowSubrole as String) {
+            return false
+        }
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(window, kAXSizeAttribute as CFString, &settable) == .success,
+              settable.boolValue else { return false }
+        return true
+    }
+
+    private static func boolAttribute(_ element: AXUIElement, _ name: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return (value as? NSNumber)?.boolValue
+    }
+
+    private static func frame(of window: AXUIElement) -> CGRect? {
+        var posValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posValue) == .success,
+              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
+              let posValue, let sizeValue else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(posValue as! AXValue, .cgPoint, &origin)
+        AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+        return CGRect(origin: origin, size: size)
+    }
+
+    private static func setFrame(_ target: CGRect, of window: AXUIElement) {
+        var origin = target.origin
+        if let position = AXValueCreate(.cgPoint, &origin) {
+            AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position)
+        }
+        // macOS may hold the window a few points lower than requested (notched menu bar);
+        // size it so the bottom edge still lands on the bottom of the usable area.
+        let actualTop = frame(of: window)?.minY ?? target.minY
+        var size = CGSize(width: target.width, height: target.maxY - max(actualTop, target.minY))
+        if let sizeValue = AXValueCreate(.cgSize, &size) {
+            AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
+        }
+    }
+}

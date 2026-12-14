@@ -44,6 +44,7 @@
 - 🔋 **No Dimming on Unplug**: Unplugging a Thunderbolt display (such as an Apple Studio Display providing USB-C power) can cause macOS to shift or dim your MacBook's brightness. Brightness Sync detects display-disconnect and `IOKit.ps` power-source transitions and holds your laptop at its exact pre-unplug brightness.
 - 🎯 **Drift & Slow-Wake Resilience**: Re-verifies newly connected Thunderbolt displays over a `4.5s` settle window and reconciles subtle Auto-Brightness slider drift so both displays stay visually aligned in Control Center and System Settings.
 - 🔦 **Native Menu Bar App**: Runs silently as a background accessory (`LSUIElement = true`, no Dock icon) with a monochrome template flashlight + sync menu bar icon that adapts automatically to light and dark menu bars.
+- 🪟 **Fill Laptop Windows on Connect**: When you plug in a monitor, macOS moves the Dock to it but leaves your laptop windows at their Dock-squeezed size, showing an empty strip at the bottom. Brightness Sync re-fills Brave and the window you're using on the laptop screen (plus any window that was already full-width) to the whole usable area. Optional; needs Accessibility access.
 - 🚀 **Open at Login**: Automatically registers with macOS Login Items via `SMAppService.mainApp`.
 
 ---
@@ -139,6 +140,7 @@ Click the **flashlight + sync** icon in the menu bar to open the popover:
 - **Displays List**: Shows each online controllable display and its live brightness percentage.
 - **Auto-Sync Brightness**: Pause or resume automatic syncing without quitting the app.
 - **Open at Login**: Enable or disable launch at login via `SMAppService.mainApp`.
+- **Fill Laptop Windows on Connect**: On by default. About `1.5s` after a monitor connects (and again at `3.5s`), resizes laptop-screen windows to the laptop's usable area: every Brave window, the focused window of the frontmost app, and any window already spanning the full width. Minimized, native full-screen, and dialog windows are left alone. Shows an **Allow Accessibility access…** link until permission is granted.
 - **Sync Now / Quit**: Force an immediate alignment or exit the app.
 
 ---
@@ -158,7 +160,8 @@ Brightness-Sync/
 │   │   └── LoginItemManager.swift  # SMAppService.mainApp wrapper
 │   └── BrightnessSyncApp/
 │       ├── BrightnessSyncApp.swift     # NSApplication accessory delegate, status icon, CGDisplay & IOPS observers
-│       └── PopoverViewController.swift # Native AppKit menu bar popover UI
+│       ├── PopoverViewController.swift # Native AppKit menu bar popover UI
+│       └── WindowFiller.swift          # Re-fills laptop windows after a monitor connects (Accessibility API)
 ├── Tests/
 │   └── BrightnessSyncCoreTests/
 │       └── SyncCoordinatorTests.swift  # 13 deterministic unit tests with MockBrightnessBackend & TestClock
@@ -175,8 +178,12 @@ Brightness-Sync/
 ## 🔒 Privacy & Security
 
 - **100% Local Execution**: Makes zero network requests, collects zero telemetry or analytics, and requires no API keys or accounts.
-- **Minimal Local Storage**: Stores only `lastBrightness`, `lastSourceName`, `lastUpdatedAt`, `syncEnabled`, and first-run login-item setup state in `UserDefaults`.
-- **No Accessibility Permissions Required**: Uses `DisplayServices`, `CoreGraphics` display reconfiguration callbacks, and `IOKit` power/AV services directly.
+- **Minimal Local Storage**: Stores only `lastBrightness`, `lastSourceName`, `lastUpdatedAt`, `syncEnabled`, the window-fill toggle, and first-run login-item setup state in `UserDefaults`.
+- **Brightness needs no special permissions**: Uses `DisplayServices`, `CoreGraphics` display reconfiguration callbacks, and `IOKit` power/AV services directly.
+- **Accessibility only for window filling**: The optional *Fill Laptop Windows on Connect* feature uses the Accessibility API solely to read and set window position and size on the laptop screen. Turn the feature off and the permission is never used.
+
+> [!NOTE]
+> Builds from source are ad-hoc signed, so macOS treats each rebuild as a new app and drops its Accessibility permission. After rebuilding, re-enable **Brightness Sync** in **System Settings → Privacy & Security → Accessibility**.
 
 ---
 
