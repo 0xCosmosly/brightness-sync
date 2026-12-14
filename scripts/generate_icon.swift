@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
 
-// Renders AppIcon.iconset: a white rounded tile with the black Monitor Control Sync mark,
-// matching Harness Sync's icon style. Keep the mark in sync with `BrandMark` in
-// Sources/MonitorControlSyncApp/DesignSystem.swift (and the Paper "App Icon" artboard).
+// Renders AppIcon.iconset: Harness Sync-style white rounded tile with the black flashlight + sync
+// glyph used in the menu bar. Keep in sync with `BrandMark` in
+// Sources/MonitorControlSyncApp/DesignSystem.swift.
 
 guard CommandLine.arguments.count == 2 else {
     fputs("Usage: generate_icon.swift <output-iconset-dir>\n", stderr)
@@ -13,23 +13,32 @@ guard CommandLine.arguments.count == 2 else {
 let outputDir = URL(fileURLWithPath: CommandLine.arguments[1])
 try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
-func drawMark(in rect: NSRect, context: CGContext) {
-    context.saveGState()
-    context.translateBy(x: rect.minX, y: rect.maxY)
-    context.scaleBy(x: rect.width / 18, y: -rect.height / 18)
-    context.setFillColor(NSColor.black.cgColor)
-    // One outline: head flares out from the body; only the bottom corners are rounded.
-    context.move(to: CGPoint(x: 4.6, y: 2.6))
-    context.addLine(to: CGPoint(x: 13.4, y: 2.6))
-    context.addLine(to: CGPoint(x: 11.3, y: 7.2))
-    context.addLine(to: CGPoint(x: 11.3, y: 14.5))
-    context.addQuadCurve(to: CGPoint(x: 10.2, y: 15.6), control: CGPoint(x: 11.3, y: 15.6))
-    context.addLine(to: CGPoint(x: 7.8, y: 15.6))
-    context.addQuadCurve(to: CGPoint(x: 6.7, y: 14.5), control: CGPoint(x: 6.7, y: 15.6))
-    context.addLine(to: CGPoint(x: 6.7, y: 7.2))
-    context.closePath()
-    context.fillPath()
-    context.restoreGState()
+/// Same glyph as BrandMark.glyph: 21×18pt menu bar canvas multiplied by `scale`.
+func glyph(scale: CGFloat) -> NSImage {
+    NSImage(size: NSSize(width: 21 * scale, height: 18 * scale), flipped: false) { rect in
+        let flashlightConfig = NSImage.SymbolConfiguration(pointSize: 13.5 * scale, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
+        if let flashlight = NSImage(systemSymbolName: "flashlight.on.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(flashlightConfig) {
+            let size = flashlight.size
+            flashlight.draw(in: NSRect(x: 1.5 * scale, y: (rect.height - size.height) / 2, width: size.width, height: size.height))
+        }
+        let syncConfig = NSImage.SymbolConfiguration(pointSize: 8.5 * scale, weight: .bold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
+        if let badge = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
+            .withSymbolConfiguration(syncConfig) {
+            let size = badge.size
+            let badgeRect = NSRect(x: rect.width - size.width - 0.5 * scale, y: 2.0 * scale, width: size.width, height: size.height)
+            if let context = NSGraphicsContext.current?.cgContext {
+                context.saveGState()
+                context.setBlendMode(.clear)
+                NSBezierPath(ovalIn: badgeRect.insetBy(dx: -1.2 * scale, dy: -1.2 * scale)).fill()
+                context.restoreGState()
+            }
+            badge.draw(in: badgeRect)
+        }
+        return true
+    }
 }
 
 func renderIcon(pixelSize: Int) -> Data? {
@@ -38,6 +47,7 @@ func renderIcon(pixelSize: Int) -> Data? {
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
     ), let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+    rep.size = NSSize(width: pixelSize, height: pixelSize)
 
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = ctx
@@ -54,8 +64,8 @@ func renderIcon(pixelSize: Int) -> Data? {
     tile.lineWidth = max(1, s * 0.005)
     tile.stroke()
 
-    let markInset = s * 0.254
-    drawMark(in: NSRect(x: markInset, y: markInset, width: s - markInset * 2, height: s - markInset * 2), context: ctx.cgContext)
+    let mark = glyph(scale: s * 0.56 / 21)
+    mark.draw(in: NSRect(x: (s - mark.size.width) / 2, y: (s - mark.size.height) / 2, width: mark.size.width, height: mark.size.height))
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])

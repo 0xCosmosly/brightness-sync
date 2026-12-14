@@ -267,52 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeMenuBarIcon(syncEnabled: Bool) -> NSImage {
-        let canvasSize = NSSize(width: 21, height: 18)
-        let image = NSImage(size: canvasSize, flipped: false) { rect in
-            let flashlightName = syncEnabled ? "flashlight.on.fill" : "flashlight.off.fill"
-            let flashlightConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
-
-            if let flashlight = NSImage(systemSymbolName: flashlightName, accessibilityDescription: "Monitor Control Sync")?
-                .withSymbolConfiguration(flashlightConfig) {
-                let drawSize = flashlight.size
-                let flashlightRect = NSRect(
-                    x: 1.5,
-                    y: (rect.height - drawSize.height) / 2,
-                    width: drawSize.width,
-                    height: drawSize.height
-                )
-                flashlight.draw(in: flashlightRect)
-            }
-
-            let syncConfig = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .bold)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
-
-            if let syncBadge = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
-                .withSymbolConfiguration(syncConfig) {
-                let badgeSize = syncBadge.size
-                let badgeRect = NSRect(
-                    x: rect.width - badgeSize.width - 0.5,
-                    y: 2.0,
-                    width: badgeSize.width,
-                    height: badgeSize.height
-                )
-
-                // Clear a small margin behind the sync badge so both symbols stay legible.
-                NSGraphicsContext.current?.cgContext.saveGState()
-                NSGraphicsContext.current?.cgContext.setBlendMode(.clear)
-                let cutout = badgeRect.insetBy(dx: -1.2, dy: -1.2)
-                NSBezierPath(ovalIn: cutout).fill()
-                NSGraphicsContext.current?.cgContext.restoreGState()
-
-                syncBadge.draw(in: badgeRect)
-            }
-
-            return true
-        }
-
-        image.isTemplate = true
-        return image
+        BrandMark.menuBarImage(syncEnabled: syncEnabled)
     }
 
     @objc private func togglePopover(_ sender: Any?) {

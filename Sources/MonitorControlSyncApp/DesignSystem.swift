@@ -151,30 +151,52 @@ struct LevelBar: View {
 
 // MARK: - Brand mark
 
-/// Monitor Control Sync's mark: a solid black flashlight, kept to one shape so it stays legible at
-/// 16–32px (System Settings, Finder). 18×18 grid, top-left origin; matches the Paper "App Icon" artboard.
+/// Monitor Control Sync's one icon: SF Symbols `flashlight.on.fill` with an
+/// `arrow.triangle.2.circlepath` sync badge. The menu bar item, the app icon and the setup header all
+/// draw this same glyph, so they always match. Base canvas is the 21×18pt menu bar size.
 enum BrandMark {
-    static func draw(in rect: NSRect, color: NSColor = .black) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        context.saveGState()
-        context.translateBy(x: rect.minX, y: rect.maxY)
-        context.scaleBy(x: rect.width / 18, y: -rect.height / 18)
-        context.setFillColor(color.cgColor)
-        // One outline: head flares out from the body; only the bottom corners are rounded.
-        context.move(to: CGPoint(x: 4.6, y: 2.6))
-        context.addLine(to: CGPoint(x: 13.4, y: 2.6))
-        context.addLine(to: CGPoint(x: 11.3, y: 7.2))
-        context.addLine(to: CGPoint(x: 11.3, y: 14.5))
-        context.addQuadCurve(to: CGPoint(x: 10.2, y: 15.6), control: CGPoint(x: 11.3, y: 15.6))
-        context.addLine(to: CGPoint(x: 7.8, y: 15.6))
-        context.addQuadCurve(to: CGPoint(x: 6.7, y: 14.5), control: CGPoint(x: 6.7, y: 15.6))
-        context.addLine(to: CGPoint(x: 6.7, y: 7.2))
-        context.closePath()
-        context.fillPath()
-        context.restoreGState()
+    static let baseSize = NSSize(width: 21, height: 18)
+
+    /// The glyph on a transparent 21×18 canvas multiplied by `scale`.
+    static func glyph(scale: CGFloat = 1, syncEnabled: Bool = true, color: NSColor = .black) -> NSImage {
+        let canvas = NSSize(width: baseSize.width * scale, height: baseSize.height * scale)
+        return NSImage(size: canvas, flipped: false) { rect in
+            let flashlightName = syncEnabled ? "flashlight.on.fill" : "flashlight.off.fill"
+            let flashlightConfig = NSImage.SymbolConfiguration(pointSize: 13.5 * scale, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+            if let flashlight = NSImage(systemSymbolName: flashlightName, accessibilityDescription: "Monitor Control Sync")?
+                .withSymbolConfiguration(flashlightConfig) {
+                let size = flashlight.size
+                flashlight.draw(in: NSRect(x: 1.5 * scale, y: (rect.height - size.height) / 2, width: size.width, height: size.height))
+            }
+
+            let syncConfig = NSImage.SymbolConfiguration(pointSize: 8.5 * scale, weight: .bold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+            if let badge = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
+                .withSymbolConfiguration(syncConfig) {
+                let size = badge.size
+                let badgeRect = NSRect(x: rect.width - size.width - 0.5 * scale, y: 2.0 * scale, width: size.width, height: size.height)
+                // Clear a margin behind the badge so both symbols stay legible.
+                if let context = NSGraphicsContext.current?.cgContext {
+                    context.saveGState()
+                    context.setBlendMode(.clear)
+                    NSBezierPath(ovalIn: badgeRect.insetBy(dx: -1.2 * scale, dy: -1.2 * scale)).fill()
+                    context.restoreGState()
+                }
+                badge.draw(in: badgeRect)
+            }
+            return true
+        }
     }
 
-    /// White rounded tile with the black mark (same proportions as Harness Sync's app icon).
+    /// Template image for the menu bar (white on dark menu bars, black on light ones).
+    static func menuBarImage(syncEnabled: Bool) -> NSImage {
+        let image = glyph(syncEnabled: syncEnabled)
+        image.isTemplate = true
+        return image
+    }
+
+    /// White rounded tile with the black glyph (Harness Sync's app icon proportions).
     static func appIconImage(size: CGFloat = 128) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
             let inset = size * 0.094
@@ -188,8 +210,15 @@ enum BrandMark {
             NSColor.black.withAlphaComponent(0.12).setStroke()
             tile.lineWidth = max(1, size * 0.005)
             tile.stroke()
-            let markInset = size * 0.254
-            draw(in: NSRect(x: markInset, y: markInset, width: size - markInset * 2, height: size - markInset * 2))
+            // Glyph spans ~56% of the icon width, optically centered.
+            let scale = size * 0.56 / baseSize.width
+            let mark = glyph(scale: scale)
+            mark.draw(in: NSRect(
+                x: (size - mark.size.width) / 2,
+                y: (size - mark.size.height) / 2,
+                width: mark.size.width,
+                height: mark.size.height
+            ))
             return true
         }
     }
