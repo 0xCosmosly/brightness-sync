@@ -1,5 +1,5 @@
 import AppKit
-import BrightnessSyncCore
+import MonitorControlSyncCore
 import Combine
 import CoreGraphics
 import IOKit.ps
@@ -25,7 +25,7 @@ private func powerSourceChangedCallback(_ context: UnsafeMutableRawPointer?) {
 }
 
 @main
-struct BrightnessSyncMain {
+struct MonitorControlSyncMain {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -36,7 +36,7 @@ struct BrightnessSyncMain {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private static let initialLoginItemConfiguredKey = "BrightnessSync.didConfigureInitialLoginItem"
+    private static let initialLoginItemConfiguredKey = "MonitorControlSync.didConfigureInitialLoginItem"
 
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        migrateLegacySettingsIfNeeded()
         configureInitialLoginItemIfNeeded()
         if windowFiller.isEnabled && !WindowFiller.hasAccessibility {
             WindowFiller.requestAccessibility(prompt: true)
@@ -129,6 +130,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// The app was previously called "Brightness Sync" (bundle ID io.github.0xcosmosly.BrightnessSync).
+    /// Carry its saved brightness and switches over once. The login item is registered fresh.
+    private func migrateLegacySettingsIfNeeded() {
+        let defaults = UserDefaults.standard
+        let migratedKey = "MonitorControlSync.didMigrateLegacySettings"
+        guard !defaults.bool(forKey: migratedKey) else { return }
+        defaults.set(true, forKey: migratedKey)
+
+        let legacyDomain = "io.github.0xcosmosly.BrightnessSync" as CFString
+        let legacyPrefix = "BrightnessSync."
+        CFPreferencesAppSynchronize(legacyDomain)
+        guard let keys = CFPreferencesCopyKeyList(legacyDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String] else { return }
+        for key in keys where key.hasPrefix(legacyPrefix) && key != legacyPrefix + "didConfigureInitialLoginItem" {
+            let newKey = "MonitorControlSync." + key.dropFirst(legacyPrefix.count)
+            guard defaults.object(forKey: newKey) == nil,
+                  let value = CFPreferencesCopyAppValue(key as CFString, legacyDomain) else { continue }
+            defaults.set(value, forKey: newKey)
+        }
+    }
+
     private func configureInitialLoginItemIfNeeded() {
         guard Bundle.main.bundlePath.hasSuffix(".app") else { return }
         let defaults = UserDefaults.standard
@@ -143,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self
             button.action = #selector(togglePopover(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.toolTip = "Brightness Sync"
+            button.toolTip = "Monitor Control Sync"
             button.imagePosition = .imageOnly
         }
         statusItem = item
@@ -223,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let flashlightConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
 
-            if let flashlight = NSImage(systemSymbolName: flashlightName, accessibilityDescription: "Brightness Sync")?
+            if let flashlight = NSImage(systemSymbolName: flashlightName, accessibilityDescription: "Monitor Control Sync")?
                 .withSymbolConfiguration(flashlightConfig) {
                 let drawSize = flashlight.size
                 let flashlightRect = NSRect(

@@ -407,7 +407,7 @@ public final class SyncCoordinator: ObservableObject {
         preserveBrightnessUntil = .distantPast
         pendingConnect.removeAll()
 
-        recordTargetBrightness(clamped, sourceName: "Brightness Sync", at: timestamp)
+        recordTargetBrightness(clamped, sourceName: "Monitor Control Sync", at: timestamp)
         applyTargetToDisplays(currentDisplays, target: clamped, cooldown: writeCooldown, at: timestamp)
         publishDisplays(from: currentDisplays, readings: Dictionary(uniqueKeysWithValues: currentDisplays.map { ($0.id, clamped) }))
     }

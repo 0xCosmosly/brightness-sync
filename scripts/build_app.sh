@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="Brightness Sync.app"
+APP_NAME="Monitor Control Sync.app"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME"
 INSTALL_PATH="/Applications/$APP_NAME"
@@ -11,9 +11,9 @@ ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 cd "$ROOT_DIR"
 
 echo "Building release binary..."
-swift build -c release --product BrightnessSync
+swift build -c release --product MonitorControlSync
 
-BIN_PATH="$(swift build -c release --show-bin-path)/BrightnessSync"
+BIN_PATH="$(swift build -c release --show-bin-path)/MonitorControlSync"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Error: compiled binary not found at $BIN_PATH" >&2
     exit 1
@@ -22,8 +22,8 @@ fi
 rm -rf "$APP_BUNDLE" "$ICONSET_DIR"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/BrightnessSync"
-chmod +x "$APP_BUNDLE/Contents/MacOS/BrightnessSync"
+cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/MonitorControlSync"
+chmod +x "$APP_BUNDLE/Contents/MacOS/MonitorControlSync"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
 echo "Generating app icon..."
@@ -36,8 +36,8 @@ xattr -cr "$APP_BUNDLE"
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "Installing to $INSTALL_PATH..."
-if pgrep -x "BrightnessSync" >/dev/null 2>&1; then
-    pkill -x "BrightnessSync" || true
+if pgrep -x "MonitorControlSync" >/dev/null 2>&1; then
+    pkill -x "MonitorControlSync" || true
     sleep 0.4
 fi
 

@@ -1,5 +1,5 @@
 import AppKit
-import BrightnessSyncCore
+import MonitorControlSyncCore
 import Combine
 
 final class PopoverViewController: NSViewController {
@@ -104,7 +104,7 @@ final class PopoverViewController: NSViewController {
         headerIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         headerIcon.setContentHuggingPriority(.required, for: .horizontal)
 
-        let titleLabel = NSTextField(labelWithString: "Brightness Sync")
+        let titleLabel = NSTextField(labelWithString: "Monitor Control Sync")
         titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
 
         statusBadge.font = .systemFont(ofSize: 10.5, weight: .medium)

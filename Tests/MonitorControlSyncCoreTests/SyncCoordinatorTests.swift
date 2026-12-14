@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
-@testable import BrightnessSyncCore
+@testable import MonitorControlSyncCore
 
 private final class MockBrightnessStore: BrightnessStore {
     var lastBrightness: Float?

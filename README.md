@@ -1,7 +1,7 @@
-# 🔦 Brightness Sync
+# 🔦 Monitor Control Sync
 
 <p align="center">
-  <img src="docs/images/app_icon.png" width="108" height="108" alt="Brightness Sync App Icon" />
+  <img src="docs/images/app_icon.png" width="108" height="108" alt="Monitor Control Sync App Icon" />
 </p>
 
 <h3 align="center">Lightweight macOS menu bar companion app to MonitorControl that automatically syncs MacBook and external monitor brightness to the last brightness set across both devices.</h3>
@@ -15,17 +15,17 @@
 </p>
 
 <p align="center">
-  <strong>Brightness Sync</strong> is a companion app to <a href="https://github.com/MonitorControl/MonitorControl"><strong>MonitorControl</strong></a>.<br />
-  Plug in your external display (Apple Studio Display, Pro Display XDR, or DDC/CI monitor), and Brightness Sync immediately matches the macOS UI brightness slider indentation across both your laptop screen and external display—always using whichever brightness was set last, and preventing your MacBook from dimming when unplugged.
+  <strong>Monitor Control Sync</strong> is an unofficial companion app to <a href="https://github.com/MonitorControl/MonitorControl"><strong>MonitorControl</strong></a> (not affiliated with the MonitorControl project). It was previously called Brightness Sync.<br />
+  Plug in your external display (Apple Studio Display, Pro Display XDR, or DDC/CI monitor), and Monitor Control Sync immediately matches the macOS UI brightness slider indentation across both your laptop screen and external display—always using whichever brightness was set last, and preventing your MacBook from dimming when unplugged.
 </p>
 
 ---
 
 ## 📑 Table of Contents
 
-- [✨ Why Brightness Sync?](#-why-brightness-sync)
+- [✨ Why Monitor Control Sync?](#-why-monitor-control-sync)
 - [🤝 Companion to MonitorControl](#-companion-to-monitorcontrol)
-  - [⚙️ Disable Brightness Sync in MonitorControl](#️-disable-brightness-sync-in-monitorcontrol)
+  - [⚙️ Turn Off MonitorControl's Sync Brightness Option](#️-turn-off-monitorcontrols-sync-brightness-option)
 - [🚀 Quick Start: Build & Install](#-quick-start-build--install)
 - [🧭 How Syncing Works](#-how-syncing-works)
 - [🖥️ Menu Bar Controls](#️-menu-bar-controls)
@@ -37,14 +37,14 @@
 
 ---
 
-## ✨ Why Brightness Sync?
+## ✨ Why Monitor Control Sync?
 
-- 🔄 **Last-Set-Wins Bidirectional Sync**: Adjust brightness on your MacBook built-in display or your external monitor—either via keyboard brightness keys, macOS Control Center, System Settings, or the Brightness Sync menu bar slider—and the other display mirrors the exact same macOS UI slider position (`0.0–1.0`).
-- ⚡️ **Instant Sync on Connect & Wake**: As soon as you plug in an external display, open your MacBook lid from clamshell mode, or wake from sleep, Brightness Sync applies the last brightness set across devices rather than letting macOS revert to a stale per-display value.
-- 🔋 **No Dimming on Unplug**: Unplugging a Thunderbolt display (such as an Apple Studio Display providing USB-C power) can cause macOS to shift or dim your MacBook's brightness. Brightness Sync detects display-disconnect and `IOKit.ps` power-source transitions and holds your laptop at its exact pre-unplug brightness.
+- 🔄 **Last-Set-Wins Bidirectional Sync**: Adjust brightness on your MacBook built-in display or your external monitor—either via keyboard brightness keys, macOS Control Center, System Settings, or the Monitor Control Sync menu bar slider—and the other display mirrors the exact same macOS UI slider position (`0.0–1.0`).
+- ⚡️ **Instant Sync on Connect & Wake**: As soon as you plug in an external display, open your MacBook lid from clamshell mode, or wake from sleep, Monitor Control Sync applies the last brightness set across devices rather than letting macOS revert to a stale per-display value.
+- 🔋 **No Dimming on Unplug**: Unplugging a Thunderbolt display (such as an Apple Studio Display providing USB-C power) can cause macOS to shift or dim your MacBook's brightness. Monitor Control Sync detects display-disconnect and `IOKit.ps` power-source transitions and holds your laptop at its exact pre-unplug brightness.
 - 🎯 **Drift & Slow-Wake Resilience**: Re-verifies newly connected Thunderbolt displays over a `4.5s` settle window and reconciles subtle Auto-Brightness slider drift so both displays stay visually aligned in Control Center and System Settings.
 - 🔦 **Native Menu Bar App**: Runs silently as a background accessory (`LSUIElement = true`, no Dock icon) with a monochrome template flashlight + sync menu bar icon that adapts automatically to light and dark menu bars.
-- 🪟 **Fill Laptop Windows on Connect**: When you plug in a monitor, macOS moves the Dock to it but leaves your laptop windows at their Dock-squeezed size, showing an empty strip at the bottom. Brightness Sync re-fills Brave and the window you're using on the laptop screen (plus any window that was already full-width) to the whole usable area. Optional; needs Accessibility access.
+- 🪟 **Fill Laptop Windows on Connect**: When you plug in a monitor, macOS moves the Dock to it but leaves your laptop windows at their Dock-squeezed size, showing an empty strip at the bottom. Monitor Control Sync re-fills Brave and the window you're using on the laptop screen (plus any window that was already full-width) to the whole usable area. Optional; needs Accessibility access.
 - 🚀 **Open at Login**: Automatically registers with macOS Login Items via `SMAppService.mainApp`.
 
 ---
@@ -53,17 +53,17 @@
 
 **[MonitorControl](https://github.com/MonitorControl/MonitorControl)** is the gold standard for controlling external monitor brightness, contrast, and volume on macOS with keyboard keys and native OSDs.
 
-**Brightness Sync** complements **MonitorControl** by solving one specific workflow gap:
+**Monitor Control Sync** complements **MonitorControl** by solving one specific workflow gap:
 - **Keep both screens matched to the same macOS UI slider indentation** whenever either screen changes.
 - **Remember the last brightness set across devices** (for example, adjusting your MacBook in a bright cafe or dark room while undocked, then plugging into your desk monitor and having both immediately adopt that level).
 - **Prevent your MacBook display from dimming when unplugged** from your monitor or charger.
 
 > [!IMPORTANT]
-> **Turn off MonitorControl's brightness sync** when using Brightness Sync ([how to](#️-disable-brightness-sync-in-monitorcontrol)). Only one app should sync your displays.
+> **Turn off MonitorControl's brightness sync** when using Monitor Control Sync ([how to](#️-turn-off-monitorcontrols-sync-brightness-option)). Only one app should sync your displays.
 
-### ⚙️ Disable Brightness Sync in MonitorControl
+### ⚙️ Turn Off MonitorControl's Sync Brightness Option
 
-MonitorControl has its own option, **"Sync brightness changes from Built-in and Apple displays"**. It copies brightness *changes* (deltas) from one display to the others instead of matching levels. If it stays on alongside Brightness Sync, the two apps react to each other's changes and can push both screens down to black, most visibly a few seconds after waking from sleep or starting up with a monitor attached.
+MonitorControl has its own option, **"Sync brightness changes from Built-in and Apple displays"**. It copies brightness *changes* (deltas) from one display to the others instead of matching levels. If it stays on alongside Monitor Control Sync, the two apps react to each other's changes and can push both screens down to black, most visibly a few seconds after waking from sleep or starting up with a monitor attached.
 
 **In MonitorControl's settings:**
 1. Click the **MonitorControl** icon in the menu bar.
@@ -79,7 +79,7 @@ defaults write app.monitorcontrol.MonitorControl enableBrightnessSync -bool fals
 open -a MonitorControl
 ```
 
-Everything else in MonitorControl (brightness and volume keys, the on-screen display, per-display sliders, contrast) keeps working alongside Brightness Sync. If MonitorControl's sync is turned back on, Brightness Sync shows an orange warning in its menu bar popover.
+Everything else in MonitorControl (brightness and volume keys, the on-screen display, per-display sliders, contrast) keeps working alongside Monitor Control Sync. If MonitorControl's sync is turned back on, Monitor Control Sync shows an orange warning in its menu bar popover.
 
 ---
 
@@ -96,19 +96,19 @@ git clone https://github.com/0xCosmosly/brightness-sync.git
 cd brightness-sync
 chmod +x scripts/build_app.sh
 ./scripts/build_app.sh
-open "/Applications/Brightness Sync.app"
+open "/Applications/Monitor Control Sync.app"
 ```
 
 What `scripts/build_app.sh` does:
-1. Compiles the `BrightnessSync` executable in release mode (`swift build -c release --product BrightnessSync`).
+1. Compiles the `MonitorControlSync` executable in release mode (`swift build -c release --product MonitorControlSync`).
 2. Generates `AppIcon.icns` via `scripts/generate_icon.swift` and `iconutil`.
-3. Packages `dist/Brightness Sync.app` with `Resources/Info.plist` (`LSUIElement = true`).
-4. Ad-hoc signs the bundle (`codesign --force --deep --sign -`) and installs it to `/Applications/Brightness Sync.app`.
+3. Packages `dist/Monitor Control Sync.app` with `Resources/Info.plist` (`LSUIElement = true`).
+4. Ad-hoc signs the bundle (`codesign --force --deep --sign -`) and installs it to `/Applications/Monitor Control Sync.app`.
 
-On first launch from `/Applications`, Brightness Sync registers itself in **System Settings → General → Login Items** so it starts automatically on login.
+On first launch from `/Applications`, Monitor Control Sync registers itself in **System Settings → General → Login Items** so it starts automatically on login.
 
 > [!TIP]
-> Using MonitorControl too? [Disable its brightness sync](#️-disable-brightness-sync-in-monitorcontrol) after installing.
+> Using MonitorControl too? [Turn off its brightness sync](#️-turn-off-monitorcontrols-sync-brightness-option) after installing.
 
 ---
 
@@ -153,17 +153,17 @@ Brightness-Sync/
 ├── Resources/
 │   └── Info.plist                  # Accessory app config (LSUIElement = true)
 ├── Sources/
-│   ├── BrightnessSyncCore/
+│   ├── MonitorControlSyncCore/
 │   │   ├── Models.swift            # DisplayDescriptor, DisplayStatus, UserDefaultsBrightnessStore
 │   │   ├── BrightnessBackend.swift # DisplayServicesBridge, DDCController (IOAVService), MacOSBrightnessBackend
 │   │   ├── SyncCoordinator.swift   # Core state machine, connect/wake retries, unplug preservation, drift reconciliation
 │   │   └── LoginItemManager.swift  # SMAppService.mainApp wrapper
-│   └── BrightnessSyncApp/
-│       ├── BrightnessSyncApp.swift     # NSApplication accessory delegate, status icon, CGDisplay & IOPS observers
+│   └── MonitorControlSyncApp/
+│       ├── MonitorControlSyncApp.swift     # NSApplication accessory delegate, status icon, CGDisplay & IOPS observers
 │       ├── PopoverViewController.swift # Native AppKit menu bar popover UI
 │       └── WindowFiller.swift          # Re-fills laptop windows after a monitor connects (Accessibility API)
 ├── Tests/
-│   └── BrightnessSyncCoreTests/
+│   └── MonitorControlSyncCoreTests/
 │       └── SyncCoordinatorTests.swift  # 13 deterministic unit tests with MockBrightnessBackend & TestClock
 ├── docs/
 │   └── images/
@@ -183,25 +183,25 @@ Brightness-Sync/
 - **Accessibility only for window filling**: The optional *Fill Laptop Windows on Connect* feature uses the Accessibility API solely to read and set window position and size on the laptop screen. Turn the feature off and the permission is never used.
 
 > [!NOTE]
-> Builds from source are ad-hoc signed, so macOS treats each rebuild as a new app and drops its Accessibility permission. After rebuilding, re-enable **Brightness Sync** in **System Settings → Privacy & Security → Accessibility**.
+> Builds from source are ad-hoc signed, so macOS treats each rebuild as a new app and drops its Accessibility permission. After rebuilding, re-enable **Monitor Control Sync** in **System Settings → Privacy & Security → Accessibility**.
 
 ---
 
 ## ❓ Frequently Asked Questions (FAQ)
 
 <details>
-<summary><strong>Does Brightness Sync match physical nits or the macOS UI slider?</strong></summary>
+<summary><strong>Does Monitor Control Sync match physical nits or the macOS UI slider?</strong></summary>
 <p>It matches the <strong>macOS UI slider position</strong> (<code>0.0–1.0</code> via <code>DisplayServicesGetBrightness</code> / <code>DisplayServicesSetBrightness</code>), so both displays stay at the same slider indentation in Control Center and System Settings.</p>
 </details>
 
 <details>
 <summary><strong>What if I already use MonitorControl?</strong></summary>
-<p>Brightness Sync is designed as a companion to MonitorControl. Keep Auto-Sync enabled in Brightness Sync and turn <strong>off</strong> MonitorControl's own "Sync brightness changes from Built-in and Apple displays" option (<a href="#️-disable-brightness-sync-in-monitorcontrol">steps</a>), so only one app syncs the displays. MonitorControl's keyboard, volume, and per-display controls keep working.</p>
+<p>Monitor Control Sync is designed as a companion to MonitorControl. Keep Auto-Sync enabled in Monitor Control Sync and turn <strong>off</strong> MonitorControl's own "Sync brightness changes from Built-in and Apple displays" option (<a href="#️-turn-off-monitorcontrols-sync-brightness-option">steps</a>), so only one app syncs the displays. MonitorControl's keyboard, volume, and per-display controls keep working.</p>
 </details>
 
 <details>
 <summary><strong>Why does my Studio Display take a moment to sync after plugging in?</strong></summary>
-<p>Thunderbolt displays initialize over USB/DisplayServices over 1–4 seconds. Brightness Sync runs verification checks up to 4.5 seconds after connect/wake to ensure the monitor settles at your last-set brightness instead of reverting to its pre-sleep value.</p>
+<p>Thunderbolt displays initialize over USB/DisplayServices over 1–4 seconds. Monitor Control Sync runs verification checks up to 4.5 seconds after connect/wake to ensure the monitor settles at your last-set brightness instead of reverting to its pre-sleep value.</p>
 </details>
 
 ---
@@ -218,7 +218,7 @@ Machine-readable facts for coding agents working in this repository:
   swift test -Xswiftc -load-plugin-library -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
   ```
 - **Testability seam**: `SyncCoordinator` accepts injected `BrightnessBackend`, `BrightnessStore`, `now: () -> Date`, and `scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void`, enabling deterministic simulation of connect, disconnect, wake, power-source change, and quantization without touching real hardware.
-- **Bundle packaging**: `./scripts/build_app.sh` produces `dist/Brightness Sync.app` and installs to `/Applications/Brightness Sync.app`.
+- **Bundle packaging**: `./scripts/build_app.sh` produces `dist/Monitor Control Sync.app` and installs to `/Applications/Monitor Control Sync.app`.
 
 ---
 

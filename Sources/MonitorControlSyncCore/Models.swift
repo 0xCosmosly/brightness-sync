@@ -49,11 +49,11 @@ public protocol BrightnessStore: AnyObject {
 
 public final class UserDefaultsBrightnessStore: BrightnessStore {
     private enum Keys {
-        static let lastBrightness = "BrightnessSync.lastBrightness"
-        static let hasLastBrightness = "BrightnessSync.hasLastBrightness"
-        static let lastSourceName = "BrightnessSync.lastSourceName"
-        static let lastUpdatedAt = "BrightnessSync.lastUpdatedAt"
-        static let syncEnabled = "BrightnessSync.syncEnabled"
+        static let lastBrightness = "MonitorControlSync.lastBrightness"
+        static let hasLastBrightness = "MonitorControlSync.hasLastBrightness"
+        static let lastSourceName = "MonitorControlSync.lastSourceName"
+        static let lastUpdatedAt = "MonitorControlSync.lastUpdatedAt"
+        static let syncEnabled = "MonitorControlSync.syncEnabled"
     }
 
     private let defaults: UserDefaults

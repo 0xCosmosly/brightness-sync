@@ -12,7 +12,7 @@ import CoreGraphics
 /// - any window that was already filling the laptop screen's width (the ones the Dock squeezed).
 /// Minimized, native full-screen and non-standard windows (dialogs, palettes) are left alone.
 final class WindowFiller {
-    static let enabledKey = "BrightnessSync.fillWindowsOnConnect"
+    static let enabledKey = "MonitorControlSync.fillWindowsOnConnect"
     private static let alwaysFillBundleIDs: Set<String> = [
         "com.brave.Browser",
         "com.brave.Browser.beta",

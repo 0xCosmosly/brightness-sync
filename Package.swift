@@ -2,37 +2,37 @@
 import PackageDescription
 
 let package = Package(
-    name: "BrightnessSync",
+    name: "MonitorControlSync",
     platforms: [
         .macOS(.v14)
     ],
     products: [
         .library(
-            name: "BrightnessSyncCore",
-            targets: ["BrightnessSyncCore"]
+            name: "MonitorControlSyncCore",
+            targets: ["MonitorControlSyncCore"]
         ),
         .executable(
-            name: "BrightnessSync",
-            targets: ["BrightnessSyncApp"]
+            name: "MonitorControlSync",
+            targets: ["MonitorControlSyncApp"]
         )
     ],
     targets: [
         .target(
-            name: "BrightnessSyncCore",
+            name: "MonitorControlSyncCore",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
         ),
         .executableTarget(
-            name: "BrightnessSyncApp",
-            dependencies: ["BrightnessSyncCore"],
+            name: "MonitorControlSyncApp",
+            dependencies: ["MonitorControlSyncCore"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
         ),
         .testTarget(
-            name: "BrightnessSyncCoreTests",
-            dependencies: ["BrightnessSyncCore"],
+            name: "MonitorControlSyncCoreTests",
+            dependencies: ["MonitorControlSyncCore"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
