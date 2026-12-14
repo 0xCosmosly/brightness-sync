@@ -27,6 +27,9 @@ final class PopoverViewController: NSViewController {
     private let loginSwitch = NSSwitch()
     private let approvalButton = NSButton(title: "Approve in Login Items Settings…", target: nil, action: nil)
     private let loginErrorLabel = NSTextField(wrappingLabelWithString: "")
+    private let conflictLabel = NSTextField(wrappingLabelWithString:
+        "MonitorControl's \"Sync brightness\" is on. Turn it off in MonitorControl's settings: two apps syncing the same screens can dim them to black."
+    )
 
     init(
         coordinator: SyncCoordinator,
@@ -201,7 +204,11 @@ final class PopoverViewController: NSViewController {
         loginErrorLabel.font = .systemFont(ofSize: 10.5)
         loginErrorLabel.textColor = .systemRed
 
-        let section = NSStackView(views: [syncRow, loginRow, approvalButton, loginErrorLabel])
+        conflictLabel.font = .systemFont(ofSize: 10.5)
+        conflictLabel.textColor = .systemOrange
+        conflictLabel.preferredMaxLayoutWidth = 260
+
+        let section = NSStackView(views: [syncRow, loginRow, approvalButton, loginErrorLabel, conflictLabel])
         section.orientation = .vertical
         section.alignment = .leading
         section.spacing = 7
@@ -315,6 +322,16 @@ final class PopoverViewController: NSViewController {
         } else {
             loginErrorLabel.isHidden = true
         }
+
+        conflictLabel.isHidden = !Self.isMonitorControlSyncEnabled()
+    }
+
+    /// MonitorControl's own brightness sync fights ours (it copies deltas back and forth).
+    private static func isMonitorControlSyncEnabled() -> Bool {
+        let domain = "app.monitorcontrol.MonitorControl" as CFString
+        CFPreferencesAppSynchronize(domain)
+        guard let value = CFPreferencesCopyAppValue("enableBrightnessSync" as CFString, domain) else { return false }
+        return (value as? Bool) ?? ((value as? NSNumber)?.boolValue ?? false)
     }
 
     private func rebuildDisplayRows() {

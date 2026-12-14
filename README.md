@@ -56,6 +56,9 @@
 - **Remember the last brightness set across devices** (for example, adjusting your MacBook in a bright cafe or dark room while undocked, then plugging into your desk monitor and having both immediately adopt that level).
 - **Prevent your MacBook display from dimming when unplugged** from your monitor or charger.
 
+> [!IMPORTANT]
+> **Turn off MonitorControl's "Sync brightness" option** when using Brightness Sync. MonitorControl's sync copies brightness *changes* (deltas) between displays rather than matching levels, and two apps syncing the same screens can feed each other until both screens dim to black (most visibly a few seconds after wake). Brightness Sync shows a warning in its menu when MonitorControl's sync is on. All other MonitorControl features (keyboard keys, volume, per-display controls) work normally alongside Brightness Sync.
+
 ---
 
 ## 🚀 Quick Start: Build & Install
@@ -93,6 +96,8 @@ On first launch from `/Applications`, Brightness Sync registers itself in **Syst
 | **Undock → adjust laptop → reconnect monitor** | Retains laptop's latest brightness and applies it to the external display across `[0.35s, 0.9s, 1.8s, 3.0s, 4.5s]` verification checks. |
 | **Clamshell mode → adjust monitor → open lid** | Applies the monitor's last-set brightness to the MacBook display as soon as the lid opens. |
 | **Unplug monitor / switch to battery** | Restores the brightness from just before the unplug (rolling back any dim recorded in the preceding `2s`) and holds it on the MacBook for `5s`, undoing any dim from macOS or other brightness apps. Raising brightness during the hold is respected. |
+| **Wake from sleep / startup with monitor attached** | Applies the last brightness to every display (rolling back any fade recorded in the `2s` before sleep) and holds it for `8s`, undoing any late dim from macOS or other brightness apps. |
+| **Display fading to off (reading near `0`)** | Never treated as a brightness change: not saved and not synced to the other display. |
 | **Auto-Brightness drift** | Reconciles displays whenever their slider spread reaches `>= 0.01`. |
 
 ### Display Control Backends
@@ -158,7 +163,7 @@ Brightness-Sync/
 
 <details>
 <summary><strong>What if I already use MonitorControl?</strong></summary>
-<p>Brightness Sync is designed as a companion to MonitorControl. Keep Auto-Sync enabled in Brightness Sync to synchronize slider state across displays and across dock/undock transitions.</p>
+<p>Brightness Sync is designed as a companion to MonitorControl. Keep Auto-Sync enabled in Brightness Sync and turn <strong>off</strong> MonitorControl's own "Sync brightness" option, so only one app syncs the displays. MonitorControl's keyboard, volume, and per-display controls keep working.</p>
 </details>
 
 <details>

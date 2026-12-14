@@ -195,6 +195,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             self?.coordinator.handleWake()
         }
+
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.coordinator.handleSleep()
+            }
+        }
     }
 
     private func updateStatusIcon(syncEnabled: Bool) {

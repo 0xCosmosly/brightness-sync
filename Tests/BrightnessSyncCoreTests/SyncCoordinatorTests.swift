@@ -419,6 +419,109 @@ struct SyncCoordinatorTests {
         #expect(abs((store.lastBrightness ?? 0) - 0.70) < 0.001)
     }
 
+    @Test("Another app dimming after wake is undone and not synced")
+    func dimAfterWakeIsUndone() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.4334, 4: 0.4334]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+        clock.advance(by: 5.0)
+        coordinator.poll()
+
+        coordinator.handleSleep()
+        clock.advance(by: 60.0)
+        coordinator.handleWake()
+
+        // ~3s after wake another app pushes the laptop down step by step toward 0.
+        for value: Float in [0.28, 0.15, 0.003, 0.0] {
+            clock.advance(by: 0.3)
+            backend.brightnessValues[1] = value
+            coordinator.poll()
+        }
+        clock.advance(by: 3.0)
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.4334) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.4334) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.4334) < 0.001)
+    }
+
+    @Test("Fade right before sleep is rolled back on wake")
+    func fadeBeforeSleepIsRolledBack() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.60, 4: 0.60]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+        clock.advance(by: 5.0)
+        coordinator.poll()
+
+        // macOS fades the laptop before display sleep; the fade gets synced and saved.
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.20
+        coordinator.poll()
+        #expect(abs((store.lastBrightness ?? 0) - 0.20) < 0.001)
+
+        clock.advance(by: 0.5)
+        coordinator.handleSleep()
+        backend.brightnessValues = [1: 0.20, 4: 0.20]
+        clock.advance(by: 600.0)
+        coordinator.handleWake()
+
+        #expect(abs((store.lastBrightness ?? 0) - 0.60) < 0.001)
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.60) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.60) < 0.001)
+    }
+
+    @Test("Near-zero reading is never saved or synced")
+    func nearZeroReadingIsIgnored() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 0.50, 4: 0.50]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+        clock.advance(by: 5.0)
+        coordinator.poll()
+
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.0
+        coordinator.poll()
+
+        #expect(abs((store.lastBrightness ?? 0) - 0.50) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.50) < 0.001)
+
+        // Coming back from the fade is not a change either.
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.50
+        coordinator.poll()
+        #expect(abs((store.lastBrightness ?? 0) - 0.50) < 0.001)
+    }
+
     @Test("Slow external monitor initialization up to 3.5s still syncs")
     func slowMonitorInitializationStillSyncs() {
         let backend = MockBrightnessBackend()

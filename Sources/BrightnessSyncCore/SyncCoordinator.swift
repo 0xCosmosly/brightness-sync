@@ -49,6 +49,8 @@ public final class SyncCoordinator: ObservableObject {
     /// Recent target brightness changes, used to roll back any dim macOS (or another app)
     /// applied in the moments before an unplug was detected.
     private var targetHistory: [TargetRecord] = []
+    /// Set while the displays are asleep; brightness readings are ignored until wake.
+    private var asleepSince: Date?
     private var hasStarted = false
 
     private let changeThreshold: Float = 0.005
@@ -61,6 +63,11 @@ public final class SyncCoordinator: ObservableObject {
     private let unplugPreserveWindow: TimeInterval = 5.0
     private let unplugRollbackWindow: TimeInterval = 2.0
     private let unplugEnforceDelays: [TimeInterval] = [0.15, 0.4, 0.75, 1.2, 2.0, 3.0, 4.0, 4.9]
+    /// Other apps (e.g. MonitorControl) re-initialize displays ~3s after wake, so hold longer than that.
+    private let wakeHoldWindow: TimeInterval = 8.0
+    private let wakeEnforceDelays: [TimeInterval] = [0.3, 0.8, 1.5, 2.5, 3.2, 3.8, 4.5, 5.5, 6.5, 7.8]
+    /// Readings at or below this are treated as a display fading off, never as a brightness to sync or save.
+    private let minimumSyncableBrightness: Float = 0.01
     private let targetHistoryRetention: TimeInterval = 30.0
     private let ddcPollInterval: TimeInterval = 3.0
 
@@ -263,6 +270,12 @@ public final class SyncCoordinator: ObservableObject {
                 continue
             }
 
+            // Displays asleep or fading off: don't treat their readings as user changes.
+            if asleepSince != nil || current <= minimumSyncableBrightness {
+                tracked[display.id] = state
+                continue
+            }
+
             if abs(current - state.lastKnownBrightness) >= changeThreshold {
                 state.lastKnownBrightness = current
                 state.lastWrittenTarget = nil
@@ -307,6 +320,11 @@ public final class SyncCoordinator: ObservableObject {
         poll()
     }
 
+    public func handleSleep() {
+        guard hasStarted, asleepSince == nil else { return }
+        asleepSince = now()
+    }
+
     public func handleWake() {
         if !hasStarted {
             start()
@@ -314,9 +332,30 @@ public final class SyncCoordinator: ObservableObject {
         }
         let currentDisplays = backend.controllableDisplays()
         let timestamp = now()
-        guard syncEnabled, let target = store.lastBrightness else {
+        let sleptAt = asleepSince
+        asleepSince = nil
+        guard syncEnabled, store.lastBrightness != nil else {
             poll()
             return
+        }
+
+        // macOS fades the screens down right before sleep; restore the level from before that fade.
+        if let sleptAt,
+           let before = targetBefore(sleptAt.addingTimeInterval(-unplugRollbackWindow)),
+           let current = store.lastBrightness,
+           abs(before.value - current) > 0.001 {
+            recordTargetBrightness(before.value, sourceName: before.sourceName, at: timestamp)
+        }
+        guard let target = store.lastBrightness else { return }
+
+        // Hold the restored level through the post-wake window so a late dim from another app
+        // (or macOS) is undone instead of being saved and synced to every display.
+        preserveBrightnessUntil = max(preserveBrightnessUntil, timestamp.addingTimeInterval(wakeHoldWindow))
+        let allIDs = Set(currentDisplays.map(\.id))
+        for delay in wakeEnforceDelays {
+            scheduleAfter(delay) { [weak self] in
+                self?.enforcePreservedBrightness(for: allIDs)
+            }
         }
 
         for display in currentDisplays where !display.isBuiltIn {
@@ -433,9 +472,6 @@ public final class SyncCoordinator: ObservableObject {
         allDisplays: [DisplayDescriptor],
         at timestamp: Date
     ) {
-        // Cancel unplug-preserve guard if a new display just connected.
-        preserveBrightnessUntil = .distantPast
-
         let target: Float
         if let saved = store.lastBrightness {
             target = saved
