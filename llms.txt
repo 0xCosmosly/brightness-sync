@@ -1,0 +1,7 @@
+# Monitor Control Sync
+
+> macOS menu bar app (formerly Brightness Sync) that syncs your MacBook and external monitor to the last brightness you set, without dimming on unplug.
+
+## Docs
+
+- [README](https://github.com/0xCosmosly/brightness-sync/blob/main/README.md): overview, install, usage, and FAQ
