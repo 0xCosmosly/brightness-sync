@@ -88,6 +88,7 @@ final class WindowFiller {
 
             for window in Self.windows(of: appElement) {
                 guard Self.isFillable(window), let frame = Self.frame(of: window),
+                      frame.width >= 500, frame.height >= 350,
                       laptopAX.contains(CGPoint(x: frame.midX, y: frame.midY)) else { continue }
 
                 let isFocused = focused.map { CFEqual($0, window) } ?? false

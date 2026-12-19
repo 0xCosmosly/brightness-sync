@@ -75,7 +75,14 @@ final class AppSettingsModel: ObservableObject {
         let installed = MonitorControlSettings.isInstalled
         let syncOn = MonitorControlSettings.isBrightnessSyncOn
         let combinedOn = MonitorControlSettings.isCombinedDimmingOn
-        if allowed != accessibilityAllowed { accessibilityAllowed = allowed }
+        if allowed != accessibilityAllowed {
+            accessibilityAllowed = allowed
+            // Fill any squeezed laptop windows as soon as permission is granted, without
+            // making the user reconnect the monitor just to trigger it.
+            if allowed && fillWindowsEnabled {
+                windowFiller.fillLaptopWindows()
+            }
+        }
         if installed != monitorControlInstalled { monitorControlInstalled = installed }
         if syncOn != monitorControlSyncOn { monitorControlSyncOn = syncOn }
         if combinedOn != monitorControlCombinedDimmingOn { monitorControlCombinedDimmingOn = combinedOn }
