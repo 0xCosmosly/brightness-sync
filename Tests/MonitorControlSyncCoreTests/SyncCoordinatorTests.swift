@@ -455,6 +455,51 @@ struct SyncCoordinatorTests {
         #expect(abs((store.lastBrightness ?? 0) - 0.4334) < 0.001)
     }
 
+    @Test("Dimming both displays right after wake is adopted instead of held")
+    func userDimAfterWakeIsNotResisted() {
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, studio]
+        backend.brightnessValues = [1: 1.0, 4: 1.0]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+        clock.advance(by: 5.0)
+        coordinator.poll()
+
+        coordinator.handleSleep()
+        clock.advance(by: 60.0)
+        coordinator.handleWake()
+
+        // User presses brightness down ~3.8s after wake; MonitorControl ramps both displays together.
+        clock.advance(by: 3.8)
+        backend.brightnessValues[1] = 0.9375
+        backend.brightnessValues[4] = 0.9375
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.9375) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.9375) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.9375) < 0.001)
+
+        // The rest of the key ramp is followed down too, not snapped back to the old target.
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.875
+        backend.brightnessValues[4] = 0.875
+        coordinator.poll()
+        clock.advance(by: 2.0)
+        coordinator.poll()
+
+        #expect(abs((backend.brightnessValues[1] ?? 0) - 0.875) < 0.001)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.875) < 0.001)
+        #expect(abs((store.lastBrightness ?? 0) - 0.875) < 0.001)
+    }
+
     @Test("Fade right before sleep is rolled back on wake")
     func fadeBeforeSleepIsRolledBack() {
         let backend = MockBrightnessBackend()

@@ -193,6 +193,17 @@ public final class SyncCoordinator: ObservableObject {
             handleNewDisplaysConnected(newlyConnected, allDisplays: currentDisplays, at: timestamp)
         }
 
+        // A user dimming both screens right after wake changes the built-in and external displays
+        // together. Treat that as intentional and end the post-wake hold; otherwise the hold snaps
+        // both displays straight back up (especially when the saved target is already 100%).
+        if syncEnabled, timestamp < preserveBrightnessUntil {
+            let target = store.lastBrightness ?? targetBrightness
+            if isLockstepUserDim(currentDisplays: currentDisplays, target: target, at: timestamp) {
+                preserveBrightnessUntil = .distantPast
+                pendingConnect.removeAll()
+            }
+        }
+
         // Second pass: read existing displays and detect user-initiated brightness changes.
         var latestReadings: [CGDirectDisplayID: Float] = [:]
         var changedSource: (DisplayDescriptor, Float)?
@@ -459,6 +470,37 @@ public final class SyncCoordinator: ObservableObject {
                 self?.enforcePreservedBrightness(for: targetIDs)
             }
         }
+    }
+
+    /// True when the built-in display and an external display have both dropped below `target` by
+    /// about the same amount, which is how a user's brightness keys (via MonitorControl) look.
+    /// A late automatic dim from macOS/another app only moves the built-in display.
+    private func isLockstepUserDim(
+        currentDisplays: [DisplayDescriptor],
+        target: Float,
+        at timestamp: Date
+    ) -> Bool {
+        guard let builtIn = currentDisplays.first(where: \.isBuiltIn),
+              let builtInValue = backend.readBrightness(for: builtIn) else { return false }
+        let builtInDrop = target - builtInValue
+        guard builtInDrop >= changeThreshold else { return false }
+
+        for display in currentDisplays where !display.isBuiltIn {
+            let value: Float?
+            if display.transport == .ddc,
+               let state = tracked[display.id],
+               timestamp.timeIntervalSince(state.lastReadAt) < ddcPollInterval {
+                value = state.lastKnownBrightness
+            } else {
+                value = backend.readBrightness(for: display)
+            }
+            guard let value else { continue }
+            let externalDrop = target - value
+            if externalDrop >= changeThreshold && abs(externalDrop - builtInDrop) <= spreadTolerance {
+                return true
+            }
+        }
+        return false
     }
 
     /// The most recent target brightness recorded at or before `cutoff`.

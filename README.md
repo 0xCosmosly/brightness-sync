@@ -67,7 +67,7 @@ Source builds are ad-hoc signed, so macOS sees each rebuild as a new app. Re-ena
 
 - **What this is:** Native Swift 6 macOS menu bar app (`AppKit` + `SwiftUI`) for bidirectional display brightness syncing and DDC/CI (`IOAVService`) fallback.
 - **Build and install:** `./scripts/build_app.sh` (builds release binary, generates `AppIcon.icns`, ad-hoc signs, installs to `/Applications/Monitor Control Sync.app`)
-- **Test:** `swift test` (21 deterministic tests using `MockBrightnessBackend` and `TestClock` — touches no real displays)
+- **Test:** `swift test` (22 deterministic tests using `MockBrightnessBackend` and `TestClock` — touches no real displays)
 - **Entry point:** `Sources/MonitorControlSyncApp/MonitorControlSyncApp.swift` (`MonitorControlSyncMain`)
 - **Main files:** `Sources/MonitorControlSyncCore/SyncCoordinator.swift` (sync state machine), `Sources/MonitorControlSyncCore/BrightnessBackend.swift` (`DisplayServices` + `IOAVService` DDC/CI), `Sources/MonitorControlSyncApp/PopoverView.swift` & `SetupWizardView.swift` (Paper UI), `Sources/MonitorControlSyncApp/WindowFiller.swift` & `TrueToneSmoother.swift`
 - **Don't change:** Bundle ID `io.github.0xcosmosly.MonitorControlSync` in `Resources/Info.plist`, or `LSUIElement = true`.
