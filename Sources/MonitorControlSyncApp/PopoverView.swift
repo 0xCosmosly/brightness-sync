@@ -156,7 +156,7 @@ struct PopoverView: View {
         }
         if settings.accessibilityNeeded {
             return AnyView(warning(
-                title: "Accessibility access needed",
+                title: "\(WindowFiller.shortPermissionName) needed",
                 detail: "Required to fill laptop windows on connect.",
                 action: "Allow…"
             ))

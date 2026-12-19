@@ -47,7 +47,7 @@ open "/Applications/Monitor Control Sync.app"
 - **macOS 14.0 (Sonoma)** or newer (tested on Apple Silicon)
 - **Xcode Command Line Tools** (`swift`, `codesign`, `iconutil`) to build from source
 - **Optional:** [MonitorControl](https://github.com/MonitorControl/MonitorControl) for keyboard keys and volume OSD on third-party displays
-- **Optional:** Accessibility permission only if you turn on **Fill Laptop Windows on Connect**
+- **Optional:** Accessibility permission only if you turn on **Fill Laptop Windows on Connect** (macOS 27.3+ calls this **System & App Protection Override**; choose **Choose Apps** and pick only the apps you want filled, such as Brave Browser)
 
 ## FAQ
 
@@ -60,8 +60,11 @@ Yes. Turn off MonitorControl's **Sync brightness changes** option in its General
 **Why does my Studio Display take a couple seconds after plugging in?**
 Thunderbolt monitors initialize over USB for 1–4 seconds. The app re-checks up to `4.5s` after connect so your brightness sticks.
 
+**Why does macOS 27.3+ show a scary “System & App Protection Override” warning?**
+macOS bundles window control into one broad permission. Do not pick **Override System Protections**: in **System Settings → Privacy & Security → System & App Protection Override**, add Monitor Control Sync, click **Choose Apps**, select **Brave Browser** (and any other apps you want filled), and set it to **At Any Time**. Monitor Control Sync checks each app before resizing it and leaves unchosen apps alone.
+
 **Why did Accessibility permission reset after rebuilding?**
-Source builds are ad-hoc signed, so macOS sees each rebuild as a new app. Re-enable it in **System Settings → Privacy & Security → Accessibility**.
+Source builds are ad-hoc signed, so macOS sees each rebuild as a new app. Re-enable it in **System Settings → Privacy & Security → Accessibility** (macOS 27.3+: **System & App Protection Override**, then choose **Choose Apps** and pick only Brave Browser).
 
 ## For AI agents
 

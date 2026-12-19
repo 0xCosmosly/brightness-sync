@@ -64,6 +64,27 @@ final class AppSettingsModel: ObservableObject {
     var accessibilityNeeded: Bool { fillWindowsEnabled && !accessibilityAllowed }
     var monitorControlConflict: Bool { monitorControlInstalled && monitorControlSyncOn }
 
+    var windowControlAccessDetail: String {
+        if accessibilityAllowed {
+            return WindowFiller.isScopedToChosenApps
+                ? "Monitor Control Sync can resize only the apps you chose. It's only used for that."
+                : "Monitor Control Sync can resize windows. It's only used for that."
+        }
+        if ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)) {
+            return "Needed only to resize windows. In System Settings click + and add Monitor Control Sync, choose Choose Apps (not Override System Protections), then pick Brave Browser and set it to At Any Time."
+        }
+        return "Needed to resize windows, and only used for that. Click Allow, then turn on Monitor Control Sync in the list."
+    }
+
+    var windowControlAccessButtonTitle: String {
+        if ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)) {
+            return "Open System Settings…"
+        }
+        return "Allow Accessibility Access…"
+    }
+
     /// Setup should open by itself: first run, or something required has gone missing.
     var needsAttention: Bool { !hasCompletedSetup || accessibilityNeeded || monitorControlConflict }
 

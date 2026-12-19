@@ -19,8 +19,56 @@ final class WindowFiller {
         "com.brave.Browser.nightly",
     ]
 
+    /// macOS 27.3 split the old Accessibility permission into System & App Protection Override and
+    /// lets people scope it to chosen apps ("Choose Apps"). A scoped grant still passes
+    /// `AXIsProcessTrusted()`, so check each app before touching it. This keeps the app from
+    /// reaching into apps the user did not choose (and from triggering per-app prompts).
+    private static let usesScopedAppControl = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+        OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+    private static let targetBundleIdentifierKey = "AXTrustedCheckOptionTargetBundleIdentifier"
+    private static let targetAllApplications = "*"
+
     private var lastExternalCount: Int
     private var pendingWork: [DispatchWorkItem] = []
+
+    static var permissionName: String {
+        if usesScopedAppControl { return "System & App Protection Override" }
+        if ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) {
+            return "Device Control and Data Access"
+        }
+        return "Accessibility"
+    }
+
+    static var shortPermissionName: String {
+        switch permissionName {
+        case "System & App Protection Override": return "Window control access"
+        case "Device Control and Data Access": return "Device control access"
+        default: return "Accessibility access"
+        }
+    }
+
+    /// True when macOS 27.3+ granted only "Choose Apps" rather than "Override System Protections".
+    static var isScopedToChosenApps: Bool {
+        usesScopedAppControl && hasAccessibility && !trustsAllApplications
+    }
+
+    private static var trustsAllApplications: Bool {
+        guard usesScopedAppControl else { return true }
+        return AXIsProcessTrustedWithOptions(
+            [targetBundleIdentifierKey: targetAllApplications] as CFDictionary
+        )
+    }
+
+    /// On macOS 27.3+ with "Choose Apps", true only for apps the user picked. Before macOS 27.3
+    /// (or with a full override) every app is trusted.
+    private static func isTrusted(_ app: NSRunningApplication) -> Bool {
+        guard usesScopedAppControl else { return true }
+        guard let bundleID = app.bundleIdentifier else { return false }
+        return AXIsProcessTrustedWithOptions(
+            [targetBundleIdentifierKey: bundleID] as CFDictionary
+        )
+    }
 
     var isEnabled: Bool {
         get {
@@ -81,7 +129,9 @@ final class WindowFiller {
         )
 
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let trustsAllApps = Self.trustsAllApplications
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isHidden {
+            guard trustsAllApps || Self.isTrusted(app) else { continue }
             let appElement = AXUIElementCreateApplication(app.processIdentifier)
             let alwaysFill = app.bundleIdentifier.map { Self.alwaysFillBundleIDs.contains($0) } ?? false
             let focused = app.processIdentifier == frontPID ? Self.focusedWindow(of: appElement) : nil

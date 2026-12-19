@@ -138,7 +138,7 @@ struct SetupWizardView: View {
             if settings.fillWindowsEnabled {
                 PaperCard {
                     HStack {
-                        Text("Accessibility Access").font(.system(size: 14, weight: .semibold))
+                        Text(WindowFiller.permissionName).font(.system(size: 14, weight: .semibold))
                         Spacer()
                         if settings.accessibilityAllowed {
                             StatusPill(text: "Allowed", color: Paper.success)
@@ -146,14 +146,12 @@ struct SetupWizardView: View {
                             StatusPill(text: "Action Required", color: Paper.warning)
                         }
                     }
-                    Text(settings.accessibilityAllowed
-                         ? "Monitor Control Sync can resize windows. It's only used for that."
-                         : "Needed to resize windows, and only used for that. Click Allow, then turn on Monitor Control Sync in the list.")
+                    Text(settings.windowControlAccessDetail)
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if !settings.accessibilityAllowed {
-                        Button("Allow Accessibility Access…") { settings.requestAccessibility() }
+                        Button(settings.windowControlAccessButtonTitle) { settings.requestAccessibility() }
                             .buttonStyle(PaperWhiteButtonStyle())
                     }
                 }
