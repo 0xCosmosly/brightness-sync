@@ -5,6 +5,8 @@ import CoreGraphics
 /// When an external monitor connects, macOS moves the Dock off the laptop screen but leaves laptop
 /// windows at their old, Dock-squeezed size, so a strip of wallpaper shows at the bottom.
 /// `WindowFiller` re-fills those windows to the laptop's usable area using the Accessibility API.
+/// It also re-fills on disconnect: Chromium-based apps on macOS 27 can leave a window short of the
+/// laptop's usable area when macOS moves it back from the unplugged display.
 ///
 /// Filled on the laptop screen:
 /// - every Brave Browser window,
@@ -91,15 +93,16 @@ final class WindowFiller {
         lastExternalCount = Self.externalDisplayCount()
     }
 
-    /// Call on every display reconfiguration; fills windows only when an external display was added.
+    /// Call on every display reconfiguration; fills windows when an external display connects or
+    /// disconnects (macOS 27 Chromium workaround on unplug).
     func handleDisplayTopologyChanged() {
         let count = Self.externalDisplayCount()
         defer { lastExternalCount = count }
-        guard count > lastExternalCount, isEnabled else { return }
+        guard count != lastExternalCount, isEnabled else { return }
 
         pendingWork.forEach { $0.cancel() }
         pendingWork.removeAll()
-        // The Dock moves to the new main display and the laptop's usable area grows a moment later.
+        // The Dock moves to the new main display and the laptop's usable area changes a moment later.
         for delay in [1.5, 3.5] {
             let work = DispatchWorkItem { [weak self] in self?.fillLaptopWindows() }
             pendingWork.append(work)
