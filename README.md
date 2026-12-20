@@ -9,7 +9,7 @@ macOS menu bar app (formerly Brightness Sync) that syncs your MacBook and extern
 - **Last-set-wins sync:** Change brightness on either screen with keys, Control Center, or MonitorControl, and the other screen matches it.
 - **Instant sync on connect and wake:** Plug in a monitor, wake from sleep, or open the lid, and both screens jump to your last brightness.
 - **No dimming on unplug:** Stops macOS from dimming your MacBook screen when you unplug a Thunderbolt monitor or charger.
-- **Works with auto-brightness:** Lets small automatic adjustments settle instead of fighting your laptop's light sensor.
+- **Works with auto-brightness:** Lets small automatic adjustments settle instead of fighting your laptop's light sensor, and keeps brightness steady when macOS toggles adaptive EDR brightness on PROLED XDR displays.
 - **One-way True Tone warm-up:** Prevents Apple Studio Display color flicker when its USB sensor wakes up in stages.
 - **Fill laptop windows on connect:** Optionally stretches laptop windows across the empty Dock gap when the Dock moves to your monitor.
 - **100% private and local:** Runs silently in your menu bar with zero network requests, accounts, or telemetry.
@@ -70,7 +70,7 @@ Source builds are ad-hoc signed, so macOS sees each rebuild as a new app. Re-ena
 
 - **What this is:** Native Swift 6 macOS menu bar app (`AppKit` + `SwiftUI`) for bidirectional display brightness syncing and DDC/CI (`IOAVService`) fallback.
 - **Build and install:** `./scripts/build_app.sh` (builds release binary, generates `AppIcon.icns`, ad-hoc signs, installs to `/Applications/Monitor Control Sync.app`)
-- **Test:** `swift test` (22 deterministic tests using `MockBrightnessBackend` and `TestClock` — touches no real displays)
+- **Test:** `swift test` (28 deterministic tests using `MockBrightnessBackend` and `TestClock` — touches no real displays)
 - **Entry point:** `Sources/MonitorControlSyncApp/MonitorControlSyncApp.swift` (`MonitorControlSyncMain`)
 - **Main files:** `Sources/MonitorControlSyncCore/SyncCoordinator.swift` (sync state machine), `Sources/MonitorControlSyncCore/BrightnessBackend.swift` (`DisplayServices` + `IOAVService` DDC/CI), `Sources/MonitorControlSyncApp/PopoverView.swift` & `SetupWizardView.swift` (Paper UI), `Sources/MonitorControlSyncApp/WindowFiller.swift` & `TrueToneSmoother.swift`
 - **Don't change:** Bundle ID `io.github.0xcosmosly.MonitorControlSync` in `Resources/Info.plist`, or `LSUIElement = true`.

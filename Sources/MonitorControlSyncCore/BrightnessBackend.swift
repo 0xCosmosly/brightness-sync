@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import IOKit
+import ObjectiveC
 
 public protocol BrightnessBackend: AnyObject {
     func controllableDisplays() -> [DisplayDescriptor]
@@ -234,11 +235,210 @@ final class DDCController {
     }
 }
 
+// MARK: - CoreBrightness Read-Only Bridge
+
+/// Reads CoreBrightness display properties used to follow macOS's adaptive EDR headroom.
+/// On macOS 27 PROLED XDR displays, "Automatically adjust brightness" can temporarily lift SDR
+/// brightness by requesting EDR headroom (for example 1.2x) and later drop it again. These reads
+/// let the backend keep the slider-normalized brightness steady across that transition.
+final class CoreBrightnessReader {
+    private typealias CopyFn = @convention(c) (AnyObject, Selector, NSString, UInt64) -> Unmanaged<AnyObject>?
+
+    private let client: NSObject?
+    private let copyFn: CopyFn?
+    private let copySel = NSSelectorFromString("copyPropertyForKey:andDisplay:")
+
+    init() {
+        guard dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_NOW) != nil,
+              let cls = NSClassFromString("BrightnessSystemClient") as? NSObject.Type,
+              cls.instancesRespond(to: copySel),
+              let imp = class_getMethodImplementation(cls, copySel) else {
+            client = nil
+            copyFn = nil
+            return
+        }
+        client = cls.init()
+        copyFn = unsafeBitCast(imp, to: CopyFn.self)
+    }
+
+    private func number(forKey key: String, displayID: CGDirectDisplayID) -> Float? {
+        guard let client, let copyFn,
+              let value = copyFn(client, copySel, key as NSString, UInt64(displayID))?.takeRetainedValue() as? NSNumber else {
+            return nil
+        }
+        let floatValue = value.floatValue
+        return floatValue.isFinite ? floatValue : nil
+    }
+
+    func edrHeadroom(for displayID: CGDirectDisplayID) -> Float? {
+        number(forKey: "EDRHeadroom", displayID: displayID)
+    }
+
+    func linearBrightness(for displayID: CGDirectDisplayID) -> Float? {
+        number(forKey: "DisplayServicesLinearBrightness", displayID: displayID)
+    }
+}
+
+// MARK: - Adaptive EDR Brightness Normalization
+
+/// Keeps a display's perceived brightness fixed when macOS toggles adaptive EDR headroom.
+/// Slider values are normalized to EDR headroom 1.0, and converted back to the physical
+/// DisplayServices slider for the current headroom using the display's slider-to-linear curve.
+final class AdaptiveBrightnessNormalizer {
+    struct State {
+        var normalized: Float
+        var actual: Float
+        var appliedHeadroom: Float
+        var hdrHold: Bool
+    }
+
+    /// Headroom above this is ordinary HDR content, not adaptive SDR brightness.
+    static let maxAdaptiveHeadroom: Float = 1.6
+    /// Ignore abrupt rises (HDR window activation ramps headroom much faster than adaptive brightness).
+    static let maxRiseStep: Float = 0.05
+    private static let hdrReleaseHeadroom: Float = 1.05
+    private static let actualChangeThreshold: Float = 0.01
+    private static let headroomChangeThreshold: Float = 0.008
+    private static let compensationWriteThreshold: Float = 0.0015
+
+    private var states: [CGDirectDisplayID: State] = [:]
+
+    /// Estimate the slider-to-linear-brightness exponent from one observed point.
+    static func gamma(raw: Float, linear: Float) -> Float? {
+        guard raw > 0.05, raw < 0.985, linear > 0.0005, linear < 0.995 else { return nil }
+        let value = logf(linear) / logf(raw)
+        guard value.isFinite, value > 0.5, value < 8 else { return nil }
+        return value
+    }
+
+    static func normalized(raw: Float, headroom: Float, gamma: Float) -> Float {
+        let scale = powf(max(headroom, 1), 1 / gamma)
+        return clampBrightness(raw * scale)
+    }
+
+    static func actual(normalized: Float, headroom: Float, gamma: Float) -> Float {
+        let scale = powf(max(headroom, 1), -1 / gamma)
+        return clampBrightness(normalized * scale)
+    }
+
+    func reset() {
+        states.removeAll()
+    }
+
+    /// Returns the headroom-normalized slider value for `raw`, compensating the hardware slider
+    /// first when the adaptive headroom changed since the previous read.
+    func normalizedBrightness(
+        for displayID: CGDirectDisplayID,
+        raw: Float,
+        headroom: Float?,
+        gamma: Float,
+        writeRaw: (Float) -> Bool
+    ) -> Float {
+        let observedHeadroom = max(headroom ?? 1, 1)
+        guard var state = states[displayID] else {
+            let hdrHold = observedHeadroom > Self.maxAdaptiveHeadroom
+            let headroom = hdrHold ? 1 : observedHeadroom
+            let normalized = Self.normalized(raw: raw, headroom: headroom, gamma: gamma)
+            states[displayID] = State(
+                normalized: normalized,
+                actual: raw,
+                appliedHeadroom: headroom,
+                hdrHold: hdrHold
+            )
+            return normalized
+        }
+
+        var headroom = state.appliedHeadroom
+        if state.hdrHold {
+            if observedHeadroom <= Self.hdrReleaseHeadroom {
+                state.hdrHold = false
+                headroom = max(1, observedHeadroom)
+            }
+        } else if observedHeadroom > Self.maxAdaptiveHeadroom {
+            state.hdrHold = true
+        } else if observedHeadroom <= state.appliedHeadroom {
+            // Adaptive brightness falling (or holding): follow immediately so there is no visible dip.
+            headroom = observedHeadroom
+        } else if observedHeadroom <= Self.maxAdaptiveHeadroom,
+                  observedHeadroom - state.appliedHeadroom <= Self.maxRiseStep {
+            headroom = observedHeadroom
+        } else {
+            // Too fast to be adaptive brightness: treat as HDR and ignore until headroom releases.
+            state.hdrHold = true
+        }
+
+        if abs(raw - state.actual) > Self.actualChangeThreshold {
+            // Someone changed the real slider (keys, Control Center, MonitorControl): adopt it.
+            state.normalized = Self.normalized(raw: raw, headroom: headroom, gamma: gamma)
+            state.actual = raw
+            state.appliedHeadroom = headroom
+            states[displayID] = state
+            return state.normalized
+        }
+
+        if abs(headroom - state.appliedHeadroom) > Self.headroomChangeThreshold {
+            let target = Self.actual(normalized: state.normalized, headroom: headroom, gamma: gamma)
+            if abs(target - raw) > Self.compensationWriteThreshold, writeRaw(target) {
+                state.actual = target
+            } else {
+                state.actual = raw
+            }
+            state.appliedHeadroom = headroom
+        } else {
+            state.actual = raw
+        }
+        states[displayID] = state
+        return state.normalized
+    }
+
+    /// Converts a normalized target slider to the physical DisplayServices slider for the current headroom.
+    func actualBrightness(
+        for displayID: CGDirectDisplayID,
+        normalized: Float,
+        headroom: Float?,
+        gamma: Float
+    ) -> (actual: Float, appliedHeadroom: Float, hdrHold: Bool) {
+        let observedHeadroom = max(headroom ?? 1, 1)
+        let previous = states[displayID]
+        let appliedHeadroom: Float
+        let hdrHold: Bool
+        if let previous, previous.hdrHold, observedHeadroom > Self.hdrReleaseHeadroom {
+            appliedHeadroom = previous.appliedHeadroom
+            hdrHold = true
+        } else if observedHeadroom > Self.maxAdaptiveHeadroom {
+            appliedHeadroom = previous?.appliedHeadroom ?? 1
+            hdrHold = true
+        } else {
+            appliedHeadroom = observedHeadroom
+            hdrHold = false
+        }
+        let actual = Self.actual(normalized: normalized, headroom: appliedHeadroom, gamma: gamma)
+        return (actual, appliedHeadroom, hdrHold)
+    }
+
+    func recordWrite(
+        for displayID: CGDirectDisplayID,
+        normalized: Float,
+        actual: Float,
+        appliedHeadroom: Float,
+        hdrHold: Bool
+    ) {
+        states[displayID] = State(
+            normalized: clampBrightness(normalized),
+            actual: actual,
+            appliedHeadroom: appliedHeadroom,
+            hdrHold: hdrHold
+        )
+    }
+}
+
 // MARK: - Composite macOS Backend
 
 public final class MacOSBrightnessBackend: BrightnessBackend {
     private let displayServices = DisplayServicesBridge()
     private let ddcController = DDCController()
+    private let coreBrightness = CoreBrightnessReader()
+    private let normalizer = AdaptiveBrightnessNormalizer()
 
     public init() {}
 
@@ -303,7 +503,17 @@ public final class MacOSBrightnessBackend: BrightnessBackend {
     public func readBrightness(for display: DisplayDescriptor) -> Float? {
         switch display.transport {
         case .displayServices:
-            return displayServices.getBrightness(displayID: display.id)
+            guard let raw = displayServices.getBrightness(displayID: display.id) else { return nil }
+            let gamma = referenceGamma()
+            let headroom = coreBrightness.edrHeadroom(for: display.id)
+            return normalizer.normalizedBrightness(
+                for: display.id,
+                raw: raw,
+                headroom: headroom,
+                gamma: gamma
+            ) { [weak self] newRaw in
+                self?.displayServices.setBrightness(displayID: display.id, value: newRaw) ?? false
+            }
         case .ddc:
             return ddcController.readLuminance(displayID: display.id)
         }
@@ -314,10 +524,52 @@ public final class MacOSBrightnessBackend: BrightnessBackend {
         let clamped = clampBrightness(brightness)
         switch display.transport {
         case .displayServices:
-            return displayServices.setBrightness(displayID: display.id, value: clamped)
+            let gamma = referenceGamma()
+            let headroom = coreBrightness.edrHeadroom(for: display.id)
+            let conversion = normalizer.actualBrightness(
+                for: display.id,
+                normalized: clamped,
+                headroom: headroom,
+                gamma: gamma
+            )
+            let didWrite = displayServices.setBrightness(displayID: display.id, value: conversion.actual)
+            if didWrite {
+                normalizer.recordWrite(
+                    for: display.id,
+                    normalized: clamped,
+                    actual: conversion.actual,
+                    appliedHeadroom: conversion.appliedHeadroom,
+                    hdrHold: conversion.hdrHold
+                )
+            }
+            return didWrite
         case .ddc:
             return ddcController.writeLuminance(displayID: display.id, value: clamped)
         }
+    }
+
+    /// Shared slider-to-linear exponent across active DisplayServices displays. Using the geometric
+    /// mean keeps both the built-in and external display within half the EDR step when one is sharper.
+    private func referenceGamma() -> Float {
+        let ids = displayServiceDisplayIDs()
+        var gammas: [Float] = []
+        for id in ids {
+            guard let raw = displayServices.getBrightness(displayID: id),
+                  let linear = coreBrightness.linearBrightness(for: id),
+                  let gamma = AdaptiveBrightnessNormalizer.gamma(raw: raw, linear: linear) else { continue }
+            gammas.append(gamma)
+        }
+        guard !gammas.isEmpty else { return 2.2 }
+        let meanLog = gammas.reduce(Float(0)) { $0 + logf($1) } / Float(gammas.count)
+        return expf(meanLog)
+    }
+
+    private func displayServiceDisplayIDs() -> [CGDirectDisplayID] {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).filter { displayServices.canChangeBrightness(displayID: $0) }
     }
 
     private func screenNamesByDisplayID() -> [CGDirectDisplayID: String] {
