@@ -2,7 +2,7 @@
 
 macOS menu bar app (formerly Brightness Sync) that syncs your MacBook and external monitor to the last brightness you set, without dimming on unplug.
 
-![Monitor Control Sync welcome screen showing brightness sync features](docs/images/setup_welcome.png)
+<img src="docs/images/app_icon.png" alt="Monitor Control Sync app icon" width="128" height="128">
 
 ## What it does
 
@@ -40,7 +40,9 @@ open "/Applications/Monitor Control Sync.app"
 2. If you use **MonitorControl**, click **Turn Off** on its built-in **Sync brightness** setting so the two apps don't fight.
 3. Click the **flashlight + sync** icon in your menu bar anytime to drag the shared slider, pause sync, or run **Sync Now**.
 
-![Monitor Control Sync setup wizard showing MonitorControl companion settings](docs/images/setup_monitorcontrol.png)
+<img src="docs/images/setup_welcome.png" alt="Monitor Control Sync welcome screen showing brightness sync features" width="480">
+
+<img src="docs/images/setup_monitorcontrol.png" alt="Monitor Control Sync setup wizard showing MonitorControl companion settings" width="480">
 
 ## Requirements
 

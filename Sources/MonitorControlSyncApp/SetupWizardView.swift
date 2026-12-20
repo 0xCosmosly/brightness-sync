@@ -187,11 +187,17 @@ struct SetupWizardView: View {
                         )
                     }
                 }
-                Text(settings.changingMonitorControl
-                     ? "Updating MonitorControl…"
-                     : "MonitorControl restarts for a moment when a setting is changed.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if settings.changingMonitorControl {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(settings.changingMonitorControl
+                         ? "Updating MonitorControl…"
+                         : "MonitorControl restarts for a moment when a setting is changed.")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
             }
         }
     }
@@ -219,7 +225,7 @@ struct SetupWizardView: View {
                     .foregroundStyle(coordinator.displays.count >= 2 ? Paper.success : Paper.accent)
                 Group {
                     if coordinator.displays.count >= 2 {
-                        Text("Both screens are synced at ") + Text("\(Int((coordinator.targetBrightness * 100).rounded()))%").bold()
+                        Text("Both screens are synced at ") + Text("\(Int((coordinator.targetBrightness * 100).rounded()))%").bold().monospacedDigit()
                     } else {
                         Text("Connect a monitor and it will match your laptop.")
                     }

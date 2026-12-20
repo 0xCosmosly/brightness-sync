@@ -80,7 +80,7 @@ struct PaperProminentButtonStyle: ButtonStyle {
             .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 7).fill(isEnabled ? tintColor : Color(nsColor: .separatorColor).opacity(0.35)))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(isEnabled ? Color.clear : Color.primary.opacity(0.12), lineWidth: 1))
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .opacity(configuration.isPressed ? 0.75 : 1.0)
             .contentShape(Rectangle())
     }
 }
@@ -93,7 +93,7 @@ struct PaperQuietButtonStyle: ButtonStyle {
             .foregroundStyle(Color(nsColor: .secondaryLabelColor))
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .opacity(configuration.isPressed ? 0.6 : 1.0)
+            .opacity(configuration.isPressed ? 0.75 : 1.0)
             .contentShape(Rectangle())
     }
 }
