@@ -39,6 +39,11 @@ enum MonitorControlSettings {
             while running.contains(where: { !$0.isTerminated }) && Date() < deadline {
                 usleep(100_000)
             }
+            guard running.allSatisfy(\.isTerminated) else {
+                NSLog("MonitorControlSettings: timed out waiting for MonitorControl to quit; skipping preference write")
+                DispatchQueue.main.async(execute: completion)
+                return
+            }
             for (key, value) in values {
                 CFPreferencesSetAppValue(key as CFString, value as CFBoolean, domain)
             }

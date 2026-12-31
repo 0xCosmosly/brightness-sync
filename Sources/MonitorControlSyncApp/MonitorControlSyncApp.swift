@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var pollTimer: Timer?
+    private var currentPollInterval: TimeInterval = 0
     private var cancellables: Set<AnyCancellable> = []
     private var topologyDebounceWorkItem: DispatchWorkItem?
     private var isRegisteredForDisplayEvents = false
@@ -80,13 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         coordinator.start()
         updateStatusIcon(syncEnabled: coordinator.syncEnabled)
-
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
-            self?.coordinator.poll()
-        }
-        if let pollTimer {
-            RunLoop.main.add(pollTimer, forMode: .common)
-        }
+        updatePollTimer(displayCount: coordinator.displays.count, userActive: coordinator.isUserAdjustmentActive)
 
         if settingsModel.needsAttention {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -221,6 +216,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.updateStatusIcon(syncEnabled: enabled)
             }
             .store(in: &cancellables)
+
+        Publishers.CombineLatest(
+            coordinator.$displays.map(\.count).removeDuplicates(),
+            coordinator.$isUserAdjustmentActive.removeDuplicates()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] count, userActive in
+            self?.updatePollTimer(displayCount: count, userActive: userActive)
+        }
+        .store(in: &cancellables)
+    }
+
+    /// Adaptive polling:
+    /// - 33 ms (30 Hz) while the user is actively adjusting brightness with 2+ displays connected,
+    /// - 100 ms (10 Hz) when 2+ displays are connected and idle,
+    /// - 300 ms on a single laptop display.
+    private func updatePollTimer(displayCount: Int, userActive: Bool) {
+        let desired: TimeInterval
+        if displayCount >= 2 {
+            desired = userActive ? 0.033 : 0.1
+        } else {
+            desired = 0.3
+        }
+        guard desired != currentPollInterval else { return }
+        currentPollInterval = desired
+        pollTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: desired, repeats: true) { [weak self] _ in
+            self?.coordinator.poll()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
     }
 
     private func observeSystemEvents() {

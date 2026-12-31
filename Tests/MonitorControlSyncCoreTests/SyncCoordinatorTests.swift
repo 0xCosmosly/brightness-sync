@@ -48,12 +48,17 @@ private final class TestClock {
     }
 
     func advance(by seconds: TimeInterval) {
-        current = current.addingTimeInterval(seconds)
-        let ready = scheduledBlocks.filter { $0.fireAt <= current }
-        scheduledBlocks.removeAll { $0.fireAt <= current }
-        for item in ready.sorted(by: { $0.fireAt < $1.fireAt }) {
+        let target = current.addingTimeInterval(seconds)
+        while true {
+            guard let nextIndex = scheduledBlocks.indices.min(by: { scheduledBlocks[$0].fireAt < scheduledBlocks[$1].fireAt }),
+                  scheduledBlocks[nextIndex].fireAt <= target else {
+                break
+            }
+            let item = scheduledBlocks.remove(at: nextIndex)
+            current = item.fireAt
             item.block()
         }
+        current = target
     }
 
     func schedule(after delay: TimeInterval, block: @escaping () -> Void) {
@@ -109,6 +114,7 @@ struct SyncCoordinatorTests {
         let coordinator = SyncCoordinator(
             backend: backend,
             store: store,
+            smoothTransitions: false,
             now: { clock.current },
             scheduleAfter: clock.schedule
         )
@@ -242,6 +248,7 @@ struct SyncCoordinatorTests {
         let coordinator = SyncCoordinator(
             backend: backend,
             store: store,
+            smoothTransitions: false,
             now: { clock.current },
             scheduleAfter: clock.schedule
         )
@@ -607,6 +614,7 @@ struct SyncCoordinatorTests {
         let coordinator = SyncCoordinator(
             backend: backend,
             store: store,
+            smoothTransitions: false,
             now: { clock.current },
             scheduleAfter: clock.schedule
         )
@@ -625,7 +633,7 @@ struct SyncCoordinatorTests {
         #expect(abs((backend.brightnessValues[4] ?? 0) - 0.740) < 0.001)
     }
 
-    private func makeSyncedPair(_ level: Float) -> (MockBrightnessBackend, MockBrightnessStore, TestClock, SyncCoordinator) {
+    private func makeSyncedPair(_ level: Float, smoothTransitions: Bool = false) -> (MockBrightnessBackend, MockBrightnessStore, TestClock, SyncCoordinator) {
         let backend = MockBrightnessBackend()
         let store = MockBrightnessStore()
         let clock = TestClock()
@@ -634,6 +642,7 @@ struct SyncCoordinatorTests {
         let coordinator = SyncCoordinator(
             backend: backend,
             store: store,
+            smoothTransitions: smoothTransitions,
             now: { clock.current },
             scheduleAfter: clock.schedule
         )
@@ -733,6 +742,7 @@ struct SyncCoordinatorTests {
         let coordinator = SyncCoordinator(
             backend: backend,
             store: store,
+            smoothTransitions: false,
             now: { clock.current },
             scheduleAfter: clock.schedule
         )
@@ -758,5 +768,122 @@ struct SyncCoordinatorTests {
         coordinator.poll()
 
         #expect(backend.writeHistory.count == writesAfterSync)
+    }
+
+    @Test("User change smoothly ramps DisplayServices follower to target")
+    func userChangeSmoothlyRampsFollower() {
+        let (backend, store, clock, coordinator) = makeSyncedPair(0.30, smoothTransitions: true)
+
+        clock.advance(by: 0.1)
+        backend.brightnessValues[1] = 0.80
+        coordinator.poll()
+
+        // First smoothed step moves immediately toward target without jumping all the way.
+        let firstValue = backend.brightnessValues[4] ?? 0
+        #expect(firstValue > 0.30)
+        #expect(firstValue < 0.80)
+        #expect(coordinator.isUserAdjustmentActive == true)
+        #expect(abs((store.lastBrightness ?? 0) - 0.80) < 0.001)
+
+        clock.advance(by: 0.30)
+
+        let studioWrites = backend.writeHistory.filter { $0.0 == 4 }.map(\.1)
+        #expect(studioWrites.count >= 5)
+        // Monotonically increasing exponential smoothing curve.
+        for pair in zip(studioWrites, studioWrites.dropFirst()) {
+            #expect(pair.1 >= pair.0 - 0.0001)
+        }
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.80) < 0.001)
+
+        clock.advance(by: 1.0)
+        coordinator.poll()
+        #expect(coordinator.isUserAdjustmentActive == false)
+    }
+
+    @Test("Mid-ramp target change continues smoothly from in-flight level")
+    func midRampRetargetContinuesFromCurrentLevel() {
+        let (backend, _, clock, coordinator) = makeSyncedPair(0.20, smoothTransitions: true)
+
+        clock.advance(by: 0.1)
+        backend.brightnessValues[1] = 0.80
+        coordinator.poll()
+
+        clock.advance(by: 0.05)
+        let midValue = backend.brightnessValues[4] ?? 0
+        #expect(midValue > 0.20 && midValue < 0.80)
+
+        // Retarget downward before the first ramp finishes.
+        backend.writeHistory.removeAll()
+        backend.brightnessValues[1] = 0.40
+        coordinator.poll()
+
+        let firstRetargetWrite = backend.writeHistory.first(where: { $0.0 == 4 })?.1 ?? 0
+        // Should move from midValue toward 0.40, never snapping back to 0.20.
+        #expect(firstRetargetWrite > 0.35)
+        #expect(firstRetargetWrite <= max(midValue, 0.40) + 0.05)
+
+        clock.advance(by: 0.25)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.40) < 0.001)
+    }
+
+    @Test("Auto-brightness drift smoothly ramps follower once settled")
+    func autoDriftSmoothlyRampsFollower() {
+        let (backend, _, clock, coordinator) = makeSyncedPair(0.40, smoothTransitions: true)
+
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.42
+        coordinator.poll()
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.44
+        coordinator.poll()
+        clock.advance(by: 0.3)
+        backend.brightnessValues[1] = 0.46
+        coordinator.poll()
+        #expect(backend.writeHistory.isEmpty)
+
+        // Drift settles and begins gentle ramp.
+        clock.advance(by: 1.5)
+        coordinator.poll()
+        let initialRamp = backend.brightnessValues[4] ?? 0
+        #expect(initialRamp > 0.40 && initialRamp < 0.46)
+
+        clock.advance(by: 0.8)
+        let writes = backend.writeHistory.filter { $0.0 == 4 }
+        #expect(writes.count >= 10)
+        #expect(abs((backend.brightnessValues[4] ?? 0) - 0.46) < 0.001)
+    }
+
+    @Test("DDC external display writes once without ramping")
+    func ddcDisplayWritesDirectlyWithoutRamping() {
+        let ddcMonitor = DisplayDescriptor(
+            id: 9,
+            name: "Dell U2723QE",
+            isBuiltIn: false,
+            transport: .ddc,
+            persistentKey: "ext-4268-1234-5678"
+        )
+        let backend = MockBrightnessBackend()
+        let store = MockBrightnessStore()
+        let clock = TestClock()
+        backend.displays = [builtIn, ddcMonitor]
+        backend.brightnessValues = [1: 0.50, 9: 0.50]
+
+        let coordinator = SyncCoordinator(
+            backend: backend,
+            store: store,
+            now: { clock.current },
+            scheduleAfter: clock.schedule
+        )
+        coordinator.start()
+        clock.advance(by: 4.0)
+        backend.writeHistory.removeAll()
+
+        backend.brightnessValues[1] = 0.85
+        coordinator.poll()
+        clock.advance(by: 0.5)
+
+        let ddcWrites = backend.writeHistory.filter { $0.0 == 9 }
+        #expect(ddcWrites.count == 1)
+        #expect(abs((backend.brightnessValues[9] ?? 0) - 0.85) < 0.001)
     }
 }

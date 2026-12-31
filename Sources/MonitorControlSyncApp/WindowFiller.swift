@@ -12,6 +12,9 @@ import CoreGraphics
 /// - every Brave Browser window,
 /// - the focused window of the frontmost app,
 /// - any window that was already filling the laptop screen's width (the ones the Dock squeezed).
+/// Picture-in-Picture windows are never resized; if the Dock overlaps one on the laptop screen,
+/// it is nudged up above the Dock with a small margin, and moved back down once the Dock leaves
+/// the laptop screen (when an external monitor is plugged back in).
 /// Minimized, native full-screen and non-standard windows (dialogs, palettes) are left alone.
 final class WindowFiller {
     static let enabledKey = "MonitorControlSync.fillWindowsOnConnect"
@@ -30,8 +33,37 @@ final class WindowFiller {
     private static let targetBundleIdentifierKey = "AXTrustedCheckOptionTargetBundleIdentifier"
     private static let targetAllApplications = "*"
 
+    private static let pipTitles: Set<String> = [
+        "picture in picture",
+        "picture-in-picture",
+    ]
+    private static let pipEdgeMargin: CGFloat = 8
+    private struct SavedPiPOffset: Codable, Equatable {
+        var bottomInset: CGFloat
+        var rightInset: CGFloat
+        var nudgedBottomInset: CGFloat
+    }
+
+    private static let savedPiPOffsetsKey = "MonitorControlSync.savedPiPOffsets"
+
     private var lastExternalCount: Int
     private var pendingWork: [DispatchWorkItem] = []
+    private var savedPiPOffsets: [String: SavedPiPOffset] = {
+        guard let data = UserDefaults.standard.data(forKey: savedPiPOffsetsKey),
+              let decoded = try? JSONDecoder().decode([String: SavedPiPOffset].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }() {
+        didSet {
+            guard savedPiPOffsets != oldValue else { return }
+            if savedPiPOffsets.isEmpty {
+                UserDefaults.standard.removeObject(forKey: Self.savedPiPOffsetsKey)
+            } else if let data = try? JSONEncoder().encode(savedPiPOffsets) {
+                UserDefaults.standard.set(data, forKey: Self.savedPiPOffsetsKey)
+            }
+        }
+    }
 
     static var permissionName: String {
         if usesScopedAppControl { return "System & App Protection Override" }
@@ -103,7 +135,7 @@ final class WindowFiller {
         pendingWork.forEach { $0.cancel() }
         pendingWork.removeAll()
         // The Dock moves to the new main display and the laptop's usable area changes a moment later.
-        for delay in [1.5, 3.5] {
+        for delay in [0.5, 1.5, 3.5] {
             let work = DispatchWorkItem { [weak self] in self?.fillLaptopWindows() }
             pendingWork.append(work)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -140,9 +172,47 @@ final class WindowFiller {
             let focused = app.processIdentifier == frontPID ? Self.focusedWindow(of: appElement) : nil
 
             for window in Self.windows(of: appElement) {
-                guard Self.isFillable(window), let frame = Self.frame(of: window),
-                      frame.width >= 500, frame.height >= 350,
+                guard let frame = Self.frame(of: window),
                       laptopAX.contains(CGPoint(x: frame.midX, y: frame.midY)) else { continue }
+
+                if Self.isPiPWindow(window) {
+                    let pipKey = "\(app.bundleIdentifier ?? String(app.processIdentifier))|pip"
+                    if let adjustedOrigin = Self.adjustedPiPOrigin(
+                        for: frame,
+                        visibleBounds: target,
+                        margin: Self.pipEdgeMargin
+                    ) {
+                        // Remember where it sat relative to the laptop screen edges before nudging up.
+                        if savedPiPOffsets[pipKey] == nil {
+                            savedPiPOffsets[pipKey] = SavedPiPOffset(
+                                bottomInset: max(0, laptopAX.maxY - frame.maxY),
+                                rightInset: max(0, laptopAX.maxX - frame.maxX),
+                                nudgedBottomInset: max(0, laptopAX.maxY - (adjustedOrigin.y + frame.height))
+                            )
+                        }
+                        Self.setOrigin(adjustedOrigin, of: window)
+                    } else if target.maxY >= laptopAX.maxY - 2, let saved = savedPiPOffsets[pipKey] {
+                        // Dock left the laptop screen: move the PiP back down if the user didn't drag it elsewhere.
+                        let currentBottomInset = laptopAX.maxY - frame.maxY
+                        let currentRightInset = laptopAX.maxX - frame.maxX
+                        let stillWhereWePutIt = abs(currentBottomInset - saved.nudgedBottomInset) <= 24
+                            && abs(currentRightInset - saved.rightInset) <= 24
+                        if stillWhereWePutIt {
+                            let restored = CGPoint(
+                                x: min(max(laptopAX.maxX - saved.rightInset - frame.width, target.minX + Self.pipEdgeMargin), target.maxX - frame.width - Self.pipEdgeMargin),
+                                y: min(max(laptopAX.maxY - saved.bottomInset - frame.height, target.minY + Self.pipEdgeMargin), target.maxY - frame.height - Self.pipEdgeMargin)
+                            )
+                            if abs(restored.x - frame.origin.x) > 1 || abs(restored.y - frame.origin.y) > 1 {
+                                Self.setOrigin(restored, of: window)
+                            }
+                        }
+                        savedPiPOffsets.removeValue(forKey: pipKey)
+                    }
+                    continue
+                }
+
+                guard Self.isFillable(window),
+                      frame.width >= 500, frame.height >= 350 else { continue }
 
                 let isFocused = focused.map { CFEqual($0, window) } ?? false
                 let spansWidth = abs(frame.minX - target.minX) <= 2 && abs(frame.width - target.width) <= 2
@@ -183,6 +253,48 @@ final class WindowFiller {
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
+    }
+
+    /// Returns a new top-left origin that keeps a PiP window clear of the Dock (and within the
+    /// screen's visible bounds), or `nil` when it already has enough clearance.
+    static func adjustedPiPOrigin(for frame: CGRect, visibleBounds target: CGRect, margin: CGFloat = 8) -> CGPoint? {
+        var x = frame.origin.x
+        var y = frame.origin.y
+
+        let maxX = target.maxX - frame.width - margin
+        let minX = target.minX + margin
+        if x > maxX { x = maxX }
+        if x < minX { x = minX }
+
+        let maxY = target.maxY - frame.height - margin
+        let minY = target.minY + margin
+        if y > maxY { y = maxY }
+        if y < minY { y = minY }
+
+        guard abs(x - frame.origin.x) > 1 || abs(y - frame.origin.y) > 1 else {
+            return nil
+        }
+        return CGPoint(x: x, y: y)
+    }
+
+    private static func isPiPWindow(_ window: AXUIElement) -> Bool {
+        if boolAttribute(window, kAXMinimizedAttribute) == true { return false }
+        var titleValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleValue) == .success,
+              let title = titleValue as? String else { return false }
+        let normalized = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard pipTitles.contains(normalized) else { return false }
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(window, kAXPositionAttribute as CFString, &settable) == .success,
+              settable.boolValue else { return false }
+        return true
+    }
+
+    private static func setOrigin(_ origin: CGPoint, of window: AXUIElement) {
+        var point = origin
+        if let position = AXValueCreate(.cgPoint, &point) {
+            AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position)
+        }
     }
 
     private static func isFillable(_ window: AXUIElement) -> Bool {

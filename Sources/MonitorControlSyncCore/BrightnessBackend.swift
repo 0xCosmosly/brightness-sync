@@ -9,6 +9,15 @@ public protocol BrightnessBackend: AnyObject {
     func readBrightness(for display: DisplayDescriptor) -> Float?
     @discardableResult
     func writeBrightness(_ brightness: Float, to display: DisplayDescriptor) -> Bool
+    @discardableResult
+    func writeBrightness(_ brightness: Float, to display: DisplayDescriptor, smooth: Bool) -> Bool
+}
+
+public extension BrightnessBackend {
+    @discardableResult
+    func writeBrightness(_ brightness: Float, to display: DisplayDescriptor, smooth: Bool) -> Bool {
+        writeBrightness(brightness, to: display)
+    }
 }
 
 // MARK: - DisplayServices Private Framework Bridge
@@ -22,6 +31,7 @@ final class DisplayServicesBridge {
     private let canChangeFn: CanChangeFn?
     private let getBrightnessFn: GetBrightnessFn?
     private let setBrightnessFn: SetBrightnessFn?
+    private let setBrightnessSmoothFn: SetBrightnessFn?
 
     init() {
         let path = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
@@ -34,10 +44,13 @@ final class DisplayServicesBridge {
                 .map { unsafeBitCast($0, to: GetBrightnessFn.self) }
             self.setBrightnessFn = dlsym(h, "DisplayServicesSetBrightness")
                 .map { unsafeBitCast($0, to: SetBrightnessFn.self) }
+            self.setBrightnessSmoothFn = dlsym(h, "DisplayServicesSetBrightnessSmooth")
+                .map { unsafeBitCast($0, to: SetBrightnessFn.self) }
         } else {
             self.canChangeFn = nil
             self.getBrightnessFn = nil
             self.setBrightnessFn = nil
+            self.setBrightnessSmoothFn = nil
         }
     }
 
@@ -53,10 +66,13 @@ final class DisplayServicesBridge {
         return clampBrightness(value)
     }
 
-    func setBrightness(displayID: CGDirectDisplayID, value: Float) -> Bool {
+    func setBrightness(displayID: CGDirectDisplayID, value: Float, smooth: Bool = false) -> Bool {
+        let clamped = clampBrightness(value)
+        if smooth, let setBrightnessSmoothFn {
+            return setBrightnessSmoothFn(displayID, clamped) == 0
+        }
         guard let setBrightnessFn else { return false }
-        let err = setBrightnessFn(displayID, clampBrightness(value))
-        return err == 0
+        return setBrightnessFn(displayID, clamped) == 0
     }
 }
 
@@ -124,15 +140,29 @@ final class DDCController {
         }
         guard readResult == kIOReturnSuccess else { return nil }
 
+        guard let parsed = Self.parseLuminanceReply(reply, expectedVCP: vcpLuminance) else { return nil }
+        ddcCache[displayID] = CachedDDCState(maxLuminance: parsed.maxValue)
+        return parsed.brightness
+    }
+
+    static func parseLuminanceReply(
+        _ reply: [UInt8],
+        expectedVCP: UInt8 = 0x10
+    ) -> (maxValue: UInt16, currentValue: UInt16, brightness: Float)? {
         // DDC/CI Get VCP Feature Reply: [0x6E, 0x88, 0x02, rc, vcp, type, mh, ml, sh, sl, checksum]
-        guard reply[2] == 0x02, reply[3] == 0x00, reply[4] == vcpLuminance else { return nil }
+        guard reply.count >= 11,
+              reply[2] == 0x02,
+              reply[3] == 0x00,
+              reply[4] == expectedVCP else { return nil }
+
+        let expectedChecksum: UInt8 = reply[0..<10].reduce(0x50, ^)
+        guard reply[10] == expectedChecksum else { return nil }
 
         let maxValue = (UInt16(reply[6]) << 8) | UInt16(reply[7])
         let currentValue = (UInt16(reply[8]) << 8) | UInt16(reply[9])
         guard maxValue > 0 else { return nil }
 
-        ddcCache[displayID] = CachedDDCState(maxLuminance: maxValue)
-        return clampBrightness(Float(currentValue) / Float(maxValue))
+        return (maxValue, currentValue, clampBrightness(Float(currentValue) / Float(maxValue)))
     }
 
     func writeLuminance(displayID: CGDirectDisplayID, value: Float) -> Bool {
@@ -439,6 +469,8 @@ public final class MacOSBrightnessBackend: BrightnessBackend {
     private let ddcController = DDCController()
     private let coreBrightness = CoreBrightnessReader()
     private let normalizer = AdaptiveBrightnessNormalizer()
+    private var cachedGamma: (value: Float, updatedAt: Date)?
+    private let gammaCacheTTL: TimeInterval = 0.5
 
     public init() {}
 
@@ -521,6 +553,11 @@ public final class MacOSBrightnessBackend: BrightnessBackend {
 
     @discardableResult
     public func writeBrightness(_ brightness: Float, to display: DisplayDescriptor) -> Bool {
+        writeBrightness(brightness, to: display, smooth: false)
+    }
+
+    @discardableResult
+    public func writeBrightness(_ brightness: Float, to display: DisplayDescriptor, smooth: Bool) -> Bool {
         let clamped = clampBrightness(brightness)
         switch display.transport {
         case .displayServices:
@@ -532,7 +569,11 @@ public final class MacOSBrightnessBackend: BrightnessBackend {
                 headroom: headroom,
                 gamma: gamma
             )
-            let didWrite = displayServices.setBrightness(displayID: display.id, value: conversion.actual)
+            let didWrite = displayServices.setBrightness(
+                displayID: display.id,
+                value: conversion.actual,
+                smooth: smooth
+            )
             if didWrite {
                 normalizer.recordWrite(
                     for: display.id,
@@ -550,7 +591,12 @@ public final class MacOSBrightnessBackend: BrightnessBackend {
 
     /// Shared slider-to-linear exponent across active DisplayServices displays. Using the geometric
     /// mean keeps both the built-in and external display within half the EDR step when one is sharper.
+    /// Cached briefly so 60 Hz brightness ramps avoid repeatedly querying CoreBrightness.
     private func referenceGamma() -> Float {
+        let now = Date()
+        if let cached = cachedGamma, now.timeIntervalSince(cached.updatedAt) < gammaCacheTTL {
+            return cached.value
+        }
         let ids = displayServiceDisplayIDs()
         var gammas: [Float] = []
         for id in ids {
@@ -559,9 +605,15 @@ public final class MacOSBrightnessBackend: BrightnessBackend {
                   let gamma = AdaptiveBrightnessNormalizer.gamma(raw: raw, linear: linear) else { continue }
             gammas.append(gamma)
         }
-        guard !gammas.isEmpty else { return 2.2 }
-        let meanLog = gammas.reduce(Float(0)) { $0 + logf($1) } / Float(gammas.count)
-        return expf(meanLog)
+        let result: Float
+        if gammas.isEmpty {
+            result = 2.2
+        } else {
+            let meanLog = gammas.reduce(Float(0)) { $0 + logf($1) } / Float(gammas.count)
+            result = expf(meanLog)
+        }
+        cachedGamma = (result, now)
+        return result
     }
 
     private func displayServiceDisplayIDs() -> [CGDirectDisplayID] {

@@ -7,12 +7,15 @@ public final class SyncCoordinator: ObservableObject {
     @Published public private(set) var targetBrightness: Float
     @Published public private(set) var lastSourceName: String?
     @Published public private(set) var lastUpdatedAt: Date?
+    @Published public private(set) var isUserAdjustmentActive: Bool = false
     @Published public var syncEnabled: Bool {
         didSet {
             guard syncEnabled != oldValue else { return }
             store.syncEnabled = syncEnabled
             if syncEnabled {
                 syncAllToLastBrightness()
+            } else {
+                activeRamps.removeAll()
             }
         }
     }
@@ -42,13 +45,25 @@ public final class SyncCoordinator: ObservableObject {
         var sourceName: String?
     }
 
+    private struct ActiveRamp {
+        var display: DisplayDescriptor
+        var startValue: Float
+        var targetValue: Float
+        var startedAt: Date
+        var duration: TimeInterval
+        var generation: Int
+    }
+
     private let backend: BrightnessBackend
     private let store: BrightnessStore
     private let now: () -> Date
     private let scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void
+    private let smoothTransitions: Bool
 
     private var tracked: [CGDirectDisplayID: TrackedDisplay] = [:]
     private var pendingConnect: [CGDirectDisplayID: PendingConnectState] = [:]
+    private var activeRamps: [CGDirectDisplayID: ActiveRamp] = [:]
+    private var rampGeneration: Int = 0
     private var preserveBrightnessUntil: Date = .distantPast
     private var lastReconcileAt: Date = .distantPast
     /// Recent target brightness changes, used to roll back any dim macOS (or another app)
@@ -59,9 +74,14 @@ public final class SyncCoordinator: ObservableObject {
     private var hasStarted = false
 
     private let changeThreshold: Float = 0.005
-    /// A change at least this big between two polls (0.3s) is the user (keys, slider); smaller steps are auto-brightness.
+    /// A change at least this big between two polls is the user (keys, slider); smaller steps are auto-brightness.
     private let userJumpThreshold: Float = 0.025
     private let userActiveWindow: TimeInterval = 1.0
+    /// Smooth transition timings for DisplayServices displays.
+    private let rampStepInterval: TimeInterval = 1.0 / 60.0
+    private let userRampDuration: TimeInterval = 0.22
+    private let autoDriftRampDuration: TimeInterval = 0.75
+    private let minimumRampDelta: Float = 0.005
     /// Auto-brightness drift is synced once the display has been still this long (or after autoMaxWait).
     private let autoSettleDelay: TimeInterval = 1.5
     private let autoMaxWait: TimeInterval = 5.0
@@ -85,6 +105,7 @@ public final class SyncCoordinator: ObservableObject {
     public init(
         backend: BrightnessBackend,
         store: BrightnessStore = UserDefaultsBrightnessStore(),
+        smoothTransitions: Bool = true,
         now: @escaping () -> Date = Date.init,
         scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, block in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
@@ -92,6 +113,7 @@ public final class SyncCoordinator: ObservableObject {
     ) {
         self.backend = backend
         self.store = store
+        self.smoothTransitions = smoothTransitions
         self.now = now
         self.scheduleAfter = scheduleAfter
         self.targetBrightness = store.lastBrightness ?? 0.5
@@ -176,6 +198,7 @@ public final class SyncCoordinator: ObservableObject {
                 removedExternal = true
             }
             pendingConnect.removeValue(forKey: existingID)
+            activeRamps.removeValue(forKey: existingID)
         }
 
         if removedExternal {
@@ -330,7 +353,13 @@ public final class SyncCoordinator: ObservableObject {
             recordTargetBrightness(newValue, sourceName: sourceDisplay.name, at: timestamp)
             if syncEnabled {
                 let others = currentDisplays.filter { $0.id != sourceDisplay.id }
-                applyTargetToDisplays(others, target: newValue, cooldown: writeCooldown, at: timestamp)
+                applyTargetToDisplays(
+                    others,
+                    target: newValue,
+                    cooldown: writeCooldown,
+                    at: timestamp,
+                    rampDuration: userRampDuration
+                )
                 for other in others {
                     latestReadings[other.id] = newValue
                 }
@@ -340,6 +369,11 @@ public final class SyncCoordinator: ObservableObject {
             if syncEnabled && currentDisplays.count >= 2 {
                 reconcileDriftIfNeeded(currentDisplays: currentDisplays, readings: &latestReadings, at: timestamp)
             }
+        }
+
+        let activeNow = tracked.values.contains { timestamp < $0.userActiveUntil }
+        if activeNow != isUserAdjustmentActive {
+            isUserAdjustmentActive = activeNow
         }
 
         publishDisplays(from: currentDisplays, readings: latestReadings)
@@ -362,6 +396,7 @@ public final class SyncCoordinator: ObservableObject {
 
     public func handleSleep() {
         guard hasStarted, asleepSince == nil else { return }
+        activeRamps.removeAll()
         asleepSince = now()
     }
 
@@ -465,6 +500,9 @@ public final class SyncCoordinator: ObservableObject {
         }
 
         let targetIDs = Set(builtInOrRemaining.map(\.id))
+        for id in targetIDs {
+            activeRamps.removeValue(forKey: id)
+        }
         for delay in unplugEnforceDelays {
             scheduleAfter(delay) { [weak self] in
                 self?.enforcePreservedBrightness(for: targetIDs)
@@ -658,7 +696,7 @@ public final class SyncCoordinator: ObservableObject {
     }
 
     /// Both displays keep their own auto-brightness. The laptop leads: once its drift settles, the
-    /// other displays are matched to it in one step. A follower's own sensor drift is pulled back
+    /// other displays are smoothly matched to it. A follower's own sensor drift is pulled back
     /// to the laptop's level once it settles, instead of being synced to the laptop.
     private func settleAutoDrift(
         currentDisplays: [DisplayDescriptor],
@@ -687,7 +725,13 @@ public final class SyncCoordinator: ObservableObject {
                     let reading = readings[display.id] ?? tracked[display.id]?.lastKnownBrightness ?? -1
                     return abs(reading - value) > settledTolerance
                 }
-                applyTargetToDisplays(followers, target: value, cooldown: writeCooldown, at: timestamp)
+                applyTargetToDisplays(
+                    followers,
+                    target: value,
+                    cooldown: writeCooldown,
+                    at: timestamp,
+                    rampDuration: autoDriftRampDuration
+                )
                 for follower in followers {
                     readings[follower.id] = value
                 }
@@ -704,7 +748,13 @@ public final class SyncCoordinator: ObservableObject {
             state.lastDriftAt = nil
             tracked[follower.id] = state
             if syncEnabled && abs(state.lastKnownBrightness - target) >= spreadTolerance {
-                applyTargetToDisplays([follower], target: target, cooldown: writeCooldown, at: timestamp)
+                applyTargetToDisplays(
+                    [follower],
+                    target: target,
+                    cooldown: writeCooldown,
+                    at: timestamp,
+                    rampDuration: autoDriftRampDuration
+                )
                 readings[follower.id] = target
             }
         }
@@ -751,7 +801,13 @@ public final class SyncCoordinator: ObservableObject {
         guard !drifted.isEmpty else { return }
 
         lastReconcileAt = timestamp
-        applyTargetToDisplays(drifted, target: target, cooldown: writeCooldown, at: timestamp)
+        applyTargetToDisplays(
+            drifted,
+            target: target,
+            cooldown: writeCooldown,
+            at: timestamp,
+            rampDuration: autoDriftRampDuration
+        )
         for display in drifted {
             readings[display.id] = target
         }
@@ -761,10 +817,37 @@ public final class SyncCoordinator: ObservableObject {
         _ targets: [DisplayDescriptor],
         target: Float,
         cooldown: TimeInterval,
-        at timestamp: Date
+        at timestamp: Date,
+        rampDuration: TimeInterval? = nil
     ) {
         let clamped = clampBrightness(target)
         for display in targets {
+            let canRamp = smoothTransitions
+                && display.transport == .displayServices
+                && (rampDuration ?? 0) > 0
+
+            if canRamp, let duration = rampDuration {
+                let startValue: Float
+                if activeRamps[display.id] != nil, let inFlight = tracked[display.id]?.lastKnownBrightness {
+                    startValue = inFlight
+                } else {
+                    startValue = tracked[display.id]?.lastKnownBrightness ?? backend.readBrightness(for: display) ?? clamped
+                }
+
+                if abs(clamped - startValue) >= minimumRampDelta {
+                    startRamp(
+                        for: display,
+                        from: startValue,
+                        to: clamped,
+                        duration: duration,
+                        cooldown: cooldown,
+                        at: timestamp
+                    )
+                    continue
+                }
+            }
+
+            activeRamps.removeValue(forKey: display.id)
             _ = backend.writeBrightness(clamped, to: display)
             var state = tracked[display.id] ?? TrackedDisplay(
                 descriptor: display,
@@ -781,6 +864,102 @@ public final class SyncCoordinator: ObservableObject {
             state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(cooldown))
             tracked[display.id] = state
         }
+    }
+
+    private func startRamp(
+        for display: DisplayDescriptor,
+        from startValue: Float,
+        to targetValue: Float,
+        duration: TimeInterval,
+        cooldown: TimeInterval,
+        at timestamp: Date
+    ) {
+        rampGeneration += 1
+        let generation = rampGeneration
+        let ramp = ActiveRamp(
+            display: display,
+            startValue: startValue,
+            targetValue: targetValue,
+            startedAt: timestamp,
+            duration: duration,
+            generation: generation
+        )
+        activeRamps[display.id] = ramp
+
+        // Start moving immediately with the first smoothed frame so sync feels instant.
+        let initialProgress = min(max(rampStepInterval / duration, 0), 1)
+        let initialValue = easedBrightness(from: startValue, to: targetValue, progress: initialProgress)
+        _ = backend.writeBrightness(initialValue, to: display, smooth: false)
+
+        var state = tracked[display.id] ?? TrackedDisplay(
+            descriptor: display,
+            lastKnownBrightness: initialValue,
+            suppressUntil: timestamp,
+            lastReadAt: timestamp
+        )
+        state.descriptor = display
+        state.lastKnownBrightness = initialValue
+        state.lastWrittenTarget = initialProgress >= 1 ? targetValue : nil
+        state.settledAfterWrite = nil
+        state.autoDriftStartedAt = nil
+        state.lastDriftAt = nil
+        state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(cooldown))
+        tracked[display.id] = state
+
+        if initialProgress >= 1 {
+            activeRamps.removeValue(forKey: display.id)
+            return
+        }
+
+        scheduleAfter(rampStepInterval) { [weak self] in
+            self?.stepRamp(displayID: display.id, generation: generation, cooldown: cooldown)
+        }
+    }
+
+    private func stepRamp(displayID: CGDirectDisplayID, generation: Int, cooldown: TimeInterval) {
+        guard let ramp = activeRamps[displayID], ramp.generation == generation else { return }
+        let timestamp = now()
+        guard syncEnabled, asleepSince == nil, timestamp >= preserveBrightnessUntil, var state = tracked[displayID] else {
+            activeRamps.removeValue(forKey: displayID)
+            return
+        }
+
+        let elapsed = timestamp.timeIntervalSince(ramp.startedAt)
+        let progress = min(max(elapsed / ramp.duration, 0), 1)
+        let value = progress >= 1
+            ? ramp.targetValue
+            : easedBrightness(from: ramp.startValue, to: ramp.targetValue, progress: progress)
+
+        _ = backend.writeBrightness(value, to: ramp.display, smooth: false)
+        state.descriptor = ramp.display
+        state.lastKnownBrightness = value
+        state.suppressUntil = max(state.suppressUntil, timestamp.addingTimeInterval(cooldown))
+
+        if progress >= 1 || abs(value - ramp.targetValue) < 0.0005 {
+            state.lastKnownBrightness = ramp.targetValue
+            state.lastWrittenTarget = ramp.targetValue
+            state.settledAfterWrite = nil
+            tracked[displayID] = state
+            activeRamps.removeValue(forKey: displayID)
+            return
+        }
+
+        tracked[displayID] = state
+        scheduleAfter(rampStepInterval) { [weak self] in
+            self?.stepRamp(displayID: displayID, generation: generation, cooldown: cooldown)
+        }
+    }
+
+    private func easedBrightness(from start: Float, to target: Float, progress: Double) -> Float {
+        // Normalized exponential smoothing (tau = duration / 4.6 so ~99% settles by progress = 1.0).
+        // Avoids the initial jump-and-brake pulse of cubic ease-out when holding brightness keys.
+        let clamped = min(max(progress, 0.0), 1.0)
+        if clamped >= 1.0 { return clampBrightness(target) }
+        let k = 4.6
+        let raw = 1.0 - exp(-k * clamped)
+        let norm = 1.0 - exp(-k)
+        let eased = Float(raw / norm)
+        return clampBrightness(start + (target - start) * eased)
     }
 
     private func recordTargetBrightness(_ value: Float, sourceName: String?, at timestamp: Date) {
